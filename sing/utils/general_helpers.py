@@ -14,6 +14,9 @@ from functools import partial
 
 import flax.linen as nn # import flax for the MLP
 
+from jax.scipy.linalg import cho_solve
+from scipy.stats import qmc, norm
+
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 from sing.kernels import Kernel
@@ -22,7 +25,7 @@ import optax
 import numpy as np
 
 # --------------------- Helpers for sampling and binning data -------------------
-def discretize_sde_on_grid(t_grid: jnp.array, As: jnp.array, bs: jnp.array, L: jnp.array) -> Tuple[jnp.array, jnp.array, jnp.array]:
+def discretize_sde_on_grid(t_grid: jnp.ndarray, As: jnp.ndarray, bs: jnp.ndarray, L: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """
     Discretizes a linear SDE from evaluations of the drift term on the specified grid
     using the Euler-Maruyama scheme
@@ -44,7 +47,7 @@ def discretize_sde_on_grid(t_grid: jnp.array, As: jnp.array, bs: jnp.array, L: j
 
     return As_discretized, bs_discretized, Q_discretized
 
-def bin_regularly_sampled_data(dt: float, ys: jnp.array, bin_size: float) -> Tuple[jnp.array, jnp.array]:
+def bin_regularly_sampled_data(dt: float, ys: jnp.ndarray, bin_size: float) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """
     Bin regularly-sampled observations into **smaller** time bins.
 
@@ -66,7 +69,7 @@ def bin_regularly_sampled_data(dt: float, ys: jnp.array, bin_size: float) -> Tup
     
     return jnp.array(ys_binned), jnp.array(t_mask)
     
-def bin_sparse_data(ys: jnp.array, t_obs: jnp.array, t_max: float, dt: float) -> Tuple[jnp.array, jnp.array]:
+def bin_sparse_data(ys: jnp.ndarray, t_obs: jnp.ndarray, t_max: float, dt: float) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """
     Bin sparsely sampled data (at potentially irregular times) into discrete time bins
 
@@ -108,7 +111,7 @@ def bin_sparse_data(ys: jnp.array, t_obs: jnp.array, t_max: float, dt: float) ->
     return jnp.array(all_ys_binned), jnp.array(all_t_mask)
 
 # --------------------- Helpers for analyzing SING inferred latents -------------------
-def get_transformation_for_latents(C: jnp.array, d: jnp.array, C_hat: jnp.array, d_hat: jnp.array) -> Tuple[jnp.array, jnp.array]:
+def get_transformation_for_latents(C: jnp.ndarray, d: jnp.ndarray, C_hat: jnp.ndarray, d_hat: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """
     Computes a linear transformation matrix 
     Px + offset
@@ -133,7 +136,7 @@ def get_transformation_for_latents(C: jnp.array, d: jnp.array, C_hat: jnp.array,
     offset = MP_inv @ (d_hat - d)
     return P, offset
 
-def get_learned_partition(partition_fn, kernel_params: Dict[str, jnp.array], Xs: jnp.array) -> jnp.array:
+def get_learned_partition(partition_fn, kernel_params: Dict[str, jnp.ndarray], Xs: jnp.ndarray) -> jnp.ndarray:
     """
     For the SSL (smoothly switching linear) kernel, compute value of pi(x) at each point in Xs
 
@@ -150,13 +153,13 @@ def get_learned_partition(partition_fn, kernel_params: Dict[str, jnp.array], Xs:
     learned_pis = vmap(partition_fn, (0, None, None))(Xs, kernel_params['W'], kernel_params['log_tau'])
     return learned_pis
     
-def get_most_likely_state(partition_fn, kernel_params: Dict[str, jnp.array], Xs: jnp.array) -> jnp.array:
+def get_most_likely_state(partition_fn, kernel_params: Dict[str, jnp.ndarray], Xs: jnp.ndarray) -> jnp.ndarray:
     """For SSL kernel, compute most likely state at each point in Xs."""
     learned_pis = get_learned_partition(partition_fn, kernel_params, Xs)
     most_likely_states = jnp.argmax(learned_pis, 1)
     return most_likely_states
 
-def compute_latents_mse(xs: jnp.array, ms: jnp.array, Ss: Optional[jnp.array] = None) -> float:
+def compute_latents_mse(xs: jnp.ndarray, ms: jnp.ndarray, Ss: Optional[jnp.ndarray] = None) -> float:
     """
     Computes the MSE between the latents under the variational posterior and the true latents
 
@@ -183,7 +186,7 @@ def compute_latents_mse(xs: jnp.array, ms: jnp.array, Ss: Optional[jnp.array] = 
     return vmap(_compute_mse_single)(xs, ms, Ss).mean()
 
 # --------------------- Other helpers -------------------
-def make_gram(kernel_fn: Kernel, kernel_params: Dict[str, Any], Xs: jnp.array, Xps: jnp.array, jitter=1e-8) -> jnp.array:
+def make_gram(kernel_fn: Kernel, kernel_params: Dict[str, Any], Xs: jnp.ndarray, Xps: jnp.ndarray, jitter=1e-8) -> jnp.ndarray:
     """
     Compute gram matrix between inputs Xs and Xps.
 
@@ -204,7 +207,7 @@ def make_gram(kernel_fn: Kernel, kernel_params: Dict[str, Any], Xs: jnp.array, X
         K += jitter * jnp.eye(len(Xs))
     return K
 
-def sgd(key: jr.PRNGKey, loss_fn: Callable[[jr.PRNGKey, Dict[str, Any]], float], params: Dict[str, Any], n_iters: int, learning_rate: float) -> Tuple[Dict[str, Any], float]:
+def sgd(key: jnp.ndarray, loss_fn: Callable[[jr.PRNGKey, Dict[str, Any]], float], params: Dict[str, Any], n_iters: int, learning_rate: float) -> Tuple[Dict[str, Any], float]:
     """
     Performs SGD with Adam on a specified loss function with respect to params
     
@@ -249,9 +252,140 @@ class MLP(nn.Module):
     latent_dim: int # size of the output layer
 
     @nn.compact
-    def __call__(self, x: jnp.array, t: float) -> jnp.array:
+    def __call__(self, x: jnp.ndarray, t: float) -> jnp.ndarray:
         xt = x # for now, neural network drift is time homogeneous
         h = xt
         for feat in self.features:
             h = nn.relu(nn.Dense(feat)(h))
         return nn.Dense(self.latent_dim)(h)
+
+
+# --------------------- Helpers for Scalable GP -------------------
+def make_qmc_samples(
+        n_features: int,
+        K: int,
+        seed: int = 0
+) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """
+    Draws RFF frequencies and phases from one scrambled Sobol sequence of dimension D + 1
+
+    Returns:
+    ------------
+    omegas: a shape (M, D) array, standard normal frequencies (before scaling by the lengthscales)
+    biases: a shape (M) array, phases in [0, 2pi)
+    """
+    M_pow2 = 2 ** int(np.ceil(np.log2(max(n_features, 2)))) # nearest power 0f 2
+    sampler = qmc.Sobol(d=K + 1, scramble=True, rng=seed)
+    u = sampler.random(M_pow2)[:n_features] # (M, D+1)
+    u = np.clip(u, 0.5 / M_pow2, 1. - 0.5 / M_pow2)  # clip for stability
+    omegas = norm.ppf(u[:, :K])
+    biases = 2 * np.pi * u[:, K]
+    return jnp.array(omegas), jnp.array(biases)
+
+def rff_features(
+        x: jnp.ndarray,
+        omegas: jnp.ndarray,
+        biases: jnp.ndarray,
+        output_scale: float
+) -> jnp.ndarray:
+    """phi(x) = output_scale * sqrt(2/M) * cos(omegas @ x + biases), x: (..., D) -> (..., M)"""
+    return output_scale * jnp.sqrt(2. / len(biases)) * jnp.cos(x @ omegas.T + biases)
+
+def rff_first_moments(
+        m: jnp.ndarray,
+        S: jnp.ndarray,
+        omegas: jnp.ndarray,
+        biases: jnp.ndarray,
+        output_scale: float
+) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """E[phi(x)] (M) and E[dphi/dx] (M, K) under x ~ N(m, S)"""
+    a = output_scale * jnp.sqrt(2. / len(biases))
+    var_damp = jnp.exp(-0.5 * jnp.einsum('ij,jk,ik->i', omegas, S, omegas)) # (M)
+    linear = omegas @ m + biases # (M)
+    E_phi = a * jnp.cos(linear) * var_damp
+    E_dphi = -(a * jnp.sin(linear) * var_damp)[:, None] * omegas # (M, K)
+    return E_phi, E_dphi
+
+def rff_second_moment(
+        m: jnp.ndarray,
+        S: jnp.ndarray,
+        omegas: jnp.ndarray,
+        biases: jnp.ndarray,
+        output_scale: float
+) -> jnp.ndarray:
+    """E[phi(x) phi(x)^T] (M, M) under x ~ N(m, S)"""
+    linear = omegas @ m + biases # (M)
+    cov = omegas @ S @ omegas.T # (M, M)
+    var = jnp.diag(cov)
+    var_ij_sum = var[:, None] + var[None, :]
+    E_minus = jnp.exp(-0.5 * (var_ij_sum - 2. * cov)) * jnp.cos(linear[:, None] - linear[None, :])
+    E_plus = jnp.exp(-0.5 * (var_ij_sum + 2. * cov)) * jnp.cos(linear[:, None] + linear[None, :])
+    return (output_scale**2 / len(biases)) * (E_minus + E_plus)
+
+def build_A_v(
+        fixed_points: jnp.ndarray,
+        jacobians: jnp.ndarray,
+        omegas: jnp.ndarray,
+        biases: jnp.ndarray,
+        output_scale: float
+) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """
+    Constraints f_k(s) = 0 and df_k/dx(s) = J[k] at each fixed point s, written as A w_k = v_k
+
+    Params:
+    ------------
+    fixed_points: a shape (L, K) array
+    jacobians: a shape (L, K, K) array, J[l, k, j] = df_k/dx_j at fixed point l
+
+    Returns:
+    ------------
+    A: a shape (L*(1+K), M) array, shared across output dims
+    v: a shape (K, L*(1+K)) array, one row per output dim
+    """
+    L, K = fixed_points.shape
+    a = output_scale * jnp.sqrt(2. / len(biases))
+
+    def single_point(s, J):
+        th = omegas @ s + biases # (M)
+        phi_s = a * jnp.cos(th) # (M)
+        dphi_dx = -(a * jnp.sin(th))[:, None] * omegas # (M, K)
+        A_i = jnp.concatenate([phi_s[None], dphi_dx.T], axis=0) # (1+K, M)
+        v_i = jnp.concatenate([jnp.zeros((K, 1)), J], axis=1) # (K, 1+K)
+        return A_i, v_i
+
+    A_blocks, v_blocks = vmap(single_point)(fixed_points, jacobians) # (L, 1+K, M), (L, K, 1+K)
+    A = A_blocks.reshape(L * (1 + K), -1)
+    v = v_blocks.transpose(1, 0, 2).reshape(K, L * (1 + K))
+    return A, v
+
+def build_lambda(
+        L: int,
+        K: int,
+        lambda_fp:
+        jnp.ndarray,
+        jitter: float
+) -> jnp.ndarray:
+    """Constraint noise variances, a shape (L*(1+K)) array: lambda_fp on f(s) = 0, jitter on the Jacobian constraints"""
+    fp_idx = jnp.arange(L) * (1 + K)
+    return jnp.full(L * (1 + K), jitter).at[fp_idx].set(lambda_fp)
+
+def conditioned_prior(
+        A: jnp.ndarray,
+        v: jnp.ndarray,
+        Lambda: jnp.ndarray
+) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """
+    Conditions w_k ~ N(0, I) on A w_k = v_k + noise, noise ~ N(0, diag(Lambda))
+
+    Returns:
+    ------------
+    mu_w: a shape (K, M) array, the prior means
+    P0: a shape (M, M) array, the prior precision P0 = I + A^T diag(Lambda)^{-1} A (shared across output dims)
+    """
+    M = A.shape[1]
+    C = A @ A.T + jnp.diag(Lambda) # (n_constr, n_constr)
+    L_C = jnp.linalg.cholesky(C)
+    mu_w = (A.T @ cho_solve((L_C, True), v.T)).T # (D, M)
+    A_s = A / jnp.sqrt(Lambda)[:, None]
+    P0 = jnp.eye(M) + A_s.T @ A_s
+    return mu_w, P0

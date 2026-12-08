@@ -3,6 +3,7 @@ import jax.numpy as jnp
 import jax.random as jr
 from jax import vmap, jacfwd
 from functools import partial
+from jax.scipy.linalg import cho_solve
 import tensorflow_probability.substrates.jax as tfp
 tfd = tfp.distributions
 
@@ -10,7 +11,16 @@ from abc import ABC, abstractmethod
 
 from sing.expectation import Expectation, MonteCarlo
 from sing.kernels import Kernel
-from sing.utils.general_helpers import make_gram
+from sing.utils.general_helpers import (
+    make_gram,
+    make_qmc_samples,
+    rff_features,
+    rff_first_moments,
+    rff_second_moment,
+    build_A_v,
+    build_lambda,
+    conditioned_prior
+)
 from sing.utils.params import MarginalParams
 
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple, TypedDict, Union
@@ -38,7 +48,7 @@ class SDE(ABC):
             self.expectation = expectation
     
     @abstractmethod
-    def drift(self, drift_params: Dict[str, Any], x: jnp.array, t: jnp.array) -> jnp.array:
+    def drift(self, drift_params: Dict[str, Any], x: jnp.ndarray, t: jnp.ndarray) -> jnp.ndarray:
         """
         Drift function of the SDE f(x(t),t)
         
@@ -54,10 +64,19 @@ class SDE(ABC):
         """
         raise NotImplementedError
     
-    def prior_term(self, *args) -> float:
+    def prior_term(self, *args, **kwargs) -> float:
         return 0.
       
-    def f(self, drift_params: Dict[str, Any], key: jr.PRNGKey, t: jnp.array, m: jnp.array, S: jnp.array, *args, **kwargs) -> jnp.array:
+    def f(
+            self,
+            drift_params: Dict[str, Any],
+            key: jnp.ndarray,
+            t: jnp.ndarray,
+            m: jnp.ndarray,
+            S: jnp.ndarray,
+            *args,
+            **kwargs
+    ) -> jnp.ndarray:
         """
         Computes the expected value of the drift f(x_i, tau_i) under q(x_i), E_q(x_i)[f(x_i, tau_i)]
         where q is multivariate Gaussian with mean m and covariance S
@@ -77,14 +96,14 @@ class SDE(ABC):
         fx = partial(self.drift, drift_params, t=t) # f: R^D -> R^D
         return self.expectation.gaussian_int(key=key, fn=fx, m=m, S=S) # (D)
     
-    def ff(self, drift_params: dict[str, Any], key: jr.PRNGKey, t: jnp.array, m: jnp.array, S: jnp.array, *args, **kwargs) -> jnp.array:
+    def ff(self, drift_params: dict[str, Any], key: jnp.ndarray, t: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, *args, **kwargs) -> jnp.ndarray:
         """
         Computes the expected value of |f(x_i,tau_i)|^2 under q(x_i)
         """
         ffx = lambda x: jnp.sum(jnp.square(self.drift(drift_params, x, t))) # ffx: R^D -> R
         return self.expectation.gaussian_int(key=key, fn=ffx, m=m, S=S) # scalar
     
-    def dfdx(self, drift_params: dict[str, Any], key: jr.PRNGKey, t: jnp.array, m: jnp.array, S: jnp.array, *args, **kwargs) -> jnp.array:
+    def dfdx(self, drift_params: dict[str, Any], key: jnp.ndarray, t: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, *args, **kwargs) -> jnp.ndarray:
         """
         Computes the expected value of d/dx f(x, t) at (x, t) = (x_i, tau_i) under q(x_i)
         """
@@ -107,20 +126,20 @@ class LinearSDE(SDE):
     def __init__(self, latent_dim: int = 1) -> None:
         super().__init__(None, latent_dim) # can compute expectations of the prior drift analytically
     
-    def drift(self, drift_params: Dict[str, jnp.array], x: jnp.array, t: jnp.array) -> jnp.array:
+    def drift(self, drift_params: Dict[str, jnp.ndarray], x: jnp.ndarray, t: jnp.ndarray) -> jnp.ndarray:
         A = drift_params['A']
         b = drift_params['b']
         return A @ x + b
 
-    def f(self, drift_params: dict[str, jnp.array], key: jr.PRNGKey, t: jnp.array, m: jnp.array, S: jnp.array, *args, **kwargs) -> jnp.array:
+    def f(self, drift_params: dict[str, jnp.ndarray], key: jnp.ndarray, t: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, *args, **kwargs) -> jnp.ndarray:
         A, b = drift_params['A'], drift_params['b']
         return A @ m + b
 
-    def ff(self, drift_params: dict[str, jnp.array], key: jr.PRNGKey, t: jnp.array, m: jnp.array, S: jnp.array, *args, **kwargs) -> jnp.array:
+    def ff(self, drift_params: dict[str, jnp.ndarray], key: jnp.ndarray, t: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, *args, **kwargs) -> jnp.ndarray:
         A, b = drift_params['A'], drift_params['b']
         return jnp.trace(A.T @ A @ (S + jnp.outer(m, m))) + 2 * jnp.dot(b, A @ m) + jnp.dot(b, b)
 
-    def dfdx(self, drift_params: dict[str, jnp.array], key: jr.PRNGKey, t: jnp.array, m: jnp.array, S: jnp.array, *args, **kwargs) -> jnp.array:
+    def dfdx(self, drift_params: dict[str, jnp.ndarray], key: jnp.ndarray, t: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, *args, **kwargs) -> jnp.ndarray:
         return drift_params['A'] # (D, D)
 
 class BasisSDE(SDE):
@@ -128,7 +147,7 @@ class BasisSDE(SDE):
     A class for SDEs whose drift coefficients are a weighted sum of (potentially time dependent) basis functions 
     f(x, t) = w_1 b_1(x, t) + ... + w_k b_k(x, t)
     """
-    def __init__(self, basis_set: Callable[[jnp.array, float], jnp.array], expectation: Optional[Expectation] = None, latent_dim: int = 1) -> None:
+    def __init__(self, basis_set: Callable[[jnp.ndarray, float], jnp.ndarray], expectation: Optional[Expectation] = None, latent_dim: int = 1) -> None:
         """
         Params:
         ------------
@@ -138,7 +157,7 @@ class BasisSDE(SDE):
         super().__init__(expectation, latent_dim)
         self.basis_set=basis_set
     
-    def drift(self, drift_params: Dict[str, jnp.array], x: jnp.array, t: jnp.array) -> jnp.array:
+    def drift(self, drift_params: Dict[str, jnp.ndarray], x: jnp.ndarray, t: jnp.ndarray) -> jnp.ndarray:
         w = drift_params['w']
         return jnp.dot(w, self.basis_set(x, t))
 
@@ -152,7 +171,7 @@ class VanDerPol(SDE):
     def __init__(self, expectation: Optional[Expectation] = None):
         super().__init__(expectation, latent_dim=2)
 
-    def drift(self, drift_params: Dict[str, jnp.array], x: jnp.array, t: jnp.array) -> jnp.array:
+    def drift(self, drift_params: Dict[str, jnp.ndarray], x: jnp.ndarray, t: jnp.ndarray) -> jnp.ndarray:
         f1 = drift_params['tau'] * drift_params['mu'] * (x[0] - x[0]**3 / 3. - x[1])
         f2 = drift_params['tau'] * x[0] / drift_params['mu']
         return jnp.array([f1, f2])
@@ -168,7 +187,7 @@ class DuffingOscillator(SDE):
     def __init__(self, expectation: Optional[Expectation] = None):
         super().__init__(expectation, latent_dim=2)
 
-    def drift(self, drift_params: Dict[str, jnp.array], x: jnp.array, t: jnp.array) -> jnp.array:
+    def drift(self, drift_params: Dict[str, jnp.ndarray], x: jnp.ndarray, t: jnp.ndarray) -> jnp.ndarray:
         drift_scale = drift_params.get('drift_scale', 1.)
         f1 = x[1]
         alpha, beta, gamma = drift_params['alpha'].item(), drift_params['beta'].item(), drift_params['gamma'].item()
@@ -187,7 +206,7 @@ class LorenzAttractor(SDE):
     def __init__(self, expectation: Optional[Expectation] = None) -> None:
         super().__init__(expectation, latent_dim=3)
     
-    def drift(self, drift_params: Dict[str, jnp.array], x: jnp.array, t: jnp.array) -> jnp.array:
+    def drift(self, drift_params: Dict[str, jnp.ndarray], x: jnp.ndarray, t: jnp.ndarray) -> jnp.ndarray:
         a = drift_params['a']
 
         f1 = a[0] * (x[1] - x[0])
@@ -205,7 +224,7 @@ class EmbeddedLorenzAttractor(SDE):
         assert latent_dim >= 3, "require latent_dim greater than or equal to 3"
         super().__init__(expectation, latent_dim=latent_dim)
     
-    def drift(self, drift_params: Dict[str, jnp.array], x: jnp.array, t: jnp.array) -> jnp.array:
+    def drift(self, drift_params: Dict[str, jnp.ndarray], x: jnp.ndarray, t: jnp.ndarray) -> jnp.ndarray:
         a = drift_params['a']
 
         f1 = a[0] * (x[1] - x[0])
@@ -213,7 +232,7 @@ class EmbeddedLorenzAttractor(SDE):
         f3 = x[0] * x[1] - a[2] * x[2]
 
         rw_drifts = jnp.zeros(self.latent_dim - 3)
-        return jnp.concatenate([jnp.array([f1, f2, f3]), rw_drifts])
+        return jnp.concatenate([jnp.ndarray([f1, f2, f3]), rw_drifts])
 
 class DoubleWell(SDE):
     """
@@ -224,7 +243,7 @@ class DoubleWell(SDE):
     def __init__(self, expectation: Optional[Expectation] = None) -> None:
         super().__init__(expectation, latent_dim=1)
 
-    def drift(self, drift_params: dict[str, jnp.array], x: jnp.array, t: jnp.array) -> jnp.array:
+    def drift(self, drift_params: dict[str, jnp.ndarray], x: jnp.ndarray, t: jnp.ndarray) -> jnp.ndarray:
         return drift_params['theta0'] * x * (drift_params['theta1'] - jnp.square(x))
 
 class NeuralSDE(SDE):
@@ -254,7 +273,7 @@ class NeuralSDE(SDE):
         super().__init__(expectation, latent_dim)
         self.apply_fn = apply_fn
 
-    def drift(self, drift_params: Dict[str, Any], x: jnp.array, t: jnp.array) -> jnp.array:
+    def drift(self, drift_params: Dict[str, Any], x: jnp.ndarray, t: jnp.ndarray) -> jnp.ndarray:
         return self.apply_fn(drift_params['network_params'], x, t)
 
 class GPPost(TypedDict):
@@ -265,8 +284,8 @@ class GPPost(TypedDict):
     - q_u_sigma: a shape (n_inducing, n_inducing) array, the posterior variance over inducing points
     """
 
-    q_u_mu: jnp.array
-    q_u_sigma: jnp.array
+    q_u_mu: jnp.ndarray
+    q_u_sigma: jnp.ndarray
 
 class SparseGP(SDE):
     """
@@ -274,7 +293,7 @@ class SparseGP(SDE):
 
     Approximate inference is performed on the GP prior drift using the sparse variational GP framework (see Titsias, 2009 and Duncker et al., 2019)
     """
-    def __init__(self, zs: jnp.array, kernel: Kernel, expectation: Optional[Expectation] = None, jitter: float = 1e-4) -> None:
+    def __init__(self, zs: jnp.ndarray, kernel: Kernel, expectation: Optional[Expectation] = None, jitter: float = 1e-4) -> None:
         """
         Params:
         ------------
@@ -289,7 +308,7 @@ class SparseGP(SDE):
         self.jitter = jitter
         super().__init__(expectation, latent_dim=self.zs.shape[-1])
     
-    def drift(self, drift_params: Dict[str, Any], x: jnp.array, t: jnp.array) -> None:
+    def drift(self, drift_params: Dict[str, Any], x: jnp.ndarray, t: jnp.ndarray) -> None:
         return None
         
     def prior_term(self, drift_params: Dict[str, Any], gp_post: GPPost) -> float:
@@ -302,7 +321,7 @@ class SparseGP(SDE):
         kl = tfd.kl_divergence(q_dist, p_dist).sum()
         return -kl
 
-    def get_posterior_f_mean(self, gp_post: GPPost, drift_params: Dict[str, Any], xs: jnp.array) -> jnp.array:
+    def get_posterior_f_mean(self, gp_post: GPPost, drift_params: Dict[str, Any], xs: jnp.ndarray) -> jnp.ndarray:
         """
         Computes posterior mean q(f) on a grid of points xs
         """
@@ -311,7 +330,7 @@ class SparseGP(SDE):
         f_mean = (Kxz @ jnp.linalg.solve(Kzz, gp_post['q_u_mu'].T))
         return f_mean
     
-    def get_posterior_f_var(self, gp_post: GPPost, drift_params: Dict[str, Any], xs: jnp.array) -> jnp.array:
+    def get_posterior_f_var(self, gp_post: GPPost, drift_params: Dict[str, Any], xs: jnp.ndarray) -> jnp.ndarray:
         """
         Computes posterior variance under q(f) at a grid of points xs.
 
@@ -327,7 +346,7 @@ class SparseGP(SDE):
         return f_var
 
     # --------- Closed-form expectations wrt q(f) and q(x) ----------
-    def f(self, drift_params: Dict[str, Any], key: jr.PRNGKey, t: jnp.array, m: jnp.array, S: jnp.array, gp_post: GPPost) -> jnp.array:
+    def f(self, drift_params: Dict[str, Any], key: jr.PRNGKey, t: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, gp_post: GPPost) -> jnp.ndarray:
         M, D = self.zs.shape
         Kzz = make_gram(self.kernel.K, drift_params, self.zs, self.zs, jitter=self.jitter)
         Kzz_inv = jnp.linalg.inv(Kzz)
@@ -335,7 +354,7 @@ class SparseGP(SDE):
         E_f = E_Kxz @ Kzz_inv @ gp_post['q_u_mu'].T
         return E_f[0]
 
-    def ff(self, drift_params: Dict[str, Any], key: jr.PRNGKey, t: jnp.array, m: jnp.array, S: jnp.array, gp_post: GPPost) -> jnp.array:
+    def ff(self, drift_params: Dict[str, Any], key: jr.PRNGKey, t: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, gp_post: GPPost) -> jnp.ndarray:
         keys = jr.split(key, 2)
         M, D = self.zs.shape
         Kzz = make_gram(self.kernel.K, drift_params, self.zs, self.zs, jitter=self.jitter)
@@ -347,14 +366,14 @@ class SparseGP(SDE):
         term3 = jnp.trace(E_KzxKxz @ Kzz_inv @ gp_post['q_u_mu'].T @ gp_post['q_u_mu'] @ Kzz_inv)
         return term1 + term2 + term3
 
-    def dfdx(self, drift_params: Dict[str, Any], key: jr.PRNGKey, t: jnp.array, m: jnp.array, S: jnp.array, gp_post: GPPost) -> jnp.array:
+    def dfdx(self, drift_params: Dict[str, Any], key: jr.PRNGKey, t: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, gp_post: GPPost) -> jnp.ndarray:
         M, D = self.zs.shape
         Kzz = make_gram(self.kernel.K, drift_params, self.zs, self.zs, jitter=self.jitter)
         Kzz_inv = jnp.linalg.inv(Kzz)
         E_dKzxdx = vmap(partial(self.kernel.E_dKzxdx, self.expectation, key, m=m, S=S, kernel_params=drift_params))(self.zs)
         return gp_post['q_u_mu'] @ Kzz_inv @ E_dKzxdx # (D, D)
 
-    def update_dynamics_params(self, key: jr.PRNGKey, t_grid: jnp.array, marginal_params: MarginalParams, trial_mask: jnp.array, drift_params: dict[str, Any], inputs: jnp.array, input_effect: jnp.array, sigma: int = 1.) -> GPPost:
+    def update_dynamics_params(self, key: jr.PRNGKey, t_grid: jnp.ndarray, marginal_params: MarginalParams, trial_mask: jnp.ndarray, drift_params: dict[str, Any], inputs: jnp.ndarray, input_effect: jnp.ndarray, sigma: int = 1.) -> GPPost:
         del_t = t_grid[1:] - t_grid[:-1] # (T-1)
         ms, Ss, SSs = marginal_params['m'], marginal_params['S'], marginal_params['SS']
         batch_size, T, D = ms.shape
@@ -411,4 +430,282 @@ class SparseGP(SDE):
         q_u_mu = (1/(sigma)**2) * (Kzz @ jnp.linalg.solve(Kzz + (1/(sigma**2)) * int_E_KzxKxz, int1 + int2)).T
 
         gp_post = {'q_u_mu': q_u_mu, 'q_u_sigma': q_u_sigma}
+        return gp_post
+
+class RFFPost(TypedDict):
+    """
+    Represents the variational posterior over the RFF weights, q(w_k) = N(q_w_mu[k], q_w_sigma[k]) for each output dim k
+
+    - q_w_mu: a shape (K, n_features) array
+    - q_w_sigma: a shape (K, n_features, n_features) array
+    """
+    q_w_mu: jnp.ndarray
+    q_w_sigma: jnp.ndarray
+
+class ScalableGP(SDE):
+    """
+    A GP-SDE whose drift has an RBF kernel GP prior, approximated with QMC-sampled random Fourier features (RFF)
+        f_k(x) = phi(x)^T w_k,  phi(x) = output_scale * sqrt(2/M) * cos(omegas @ x + biases)
+
+    Expectations under q(x) are computed in closed form, and the cost scales linearly with the latent dimension
+    (as opposed to exponentially with the inducing points of SparseGP).
+
+    The prior on the weights is conditioned on fixed points of the drift and the Jacobians around them,
+     f(s) = 0 and df/dx(s) = J.
+
+    drift_params contains
+    - length_scales: shape () or (K) if shared across outputs; shape (K) or (K, K) if per_output_lengthscales
+    - log_output_scale: scalar
+    - fixed_points (L, K), jacobians (L, K, K), log_lambda_fp (scalar or (L)): only if not passed to __init__
+
+    NOTE: hard constraints (small lambda_fp, jitter) make the prior precision badly conditioned with float32;
+    use jax_enable_x64
+    """
+    def __init__(
+            self,
+            latent_dim: int,
+            n_features: int,
+            per_output_lengthscales: bool = False,
+            condition_on_fixed_points: bool = True,
+            fixed_points: Optional[jnp.ndarray] = None,
+            jacobians: Optional[jnp.ndarray] = None,
+            lambda_fp: Optional[float] = 1e-8,
+            jitter: float = 1e-8,
+            seed: int = 0
+    ) -> None:
+        """
+        Params:
+        ------------
+        latent_dim: the dimension K of the latent space
+        n_features: the number of random features M
+        per_output_lengthscales: if True, each output dim f_k has its own length scales (and its own features)
+        condition_on_fixed_points: if True, condition the prior on the weights on the fixed points
+        fixed_points, jacobians: if None, they are read from drift_params (and learned)
+        lambda_fp: noise variance of the constraints f(s) = 0; if None, read from drift_params['log_lambda_fp'] (and learned)
+        jitter: noise variance of the Jacobian constraints
+        seed: seed for the Sobol sequence
+        """
+        super().__init__(None, latent_dim)
+        self.n_features = n_features
+        self.per_output_lengthscales = per_output_lengthscales
+        self.condition_on_fixed_points = condition_on_fixed_points
+        self.fixed_points = fixed_points
+        self.jacobians = jacobians
+        self.lambda_fp = lambda_fp
+        self.jitter = jitter
+        self.omegas, self.biases = make_qmc_samples(n_features, latent_dim, seed) # (M, D), (M)
+
+    def _scaled_omegas(self, drift_params: Dict[str, Any]) -> jnp.ndarray:
+        """
+        Frequencies divided by the length scales, a shape (F, M, K) array,
+        where F = 1 if the length scales are shared across outputs and F = K if per_output_lengthscales
+        """
+        D = self.latent_dim
+        length_scales = jnp.asarray(drift_params['length_scales'])
+        if self.per_output_lengthscales:
+            if length_scales.ndim < 2:
+                length_scales = jnp.atleast_1d(length_scales)[:, None] # one isotropic length scale per output
+            length_scales = jnp.broadcast_to(length_scales, (D, D)) # (D_out, D_in)
+        else:
+            length_scales = jnp.broadcast_to(length_scales, (1, D))
+        return self.omegas[None] / length_scales[:, None, :]
+
+    def _prior(self, drift_params: Dict[str, Any]) -> Tuple[jnp.ndarray, jnp.ndarray]:
+        """
+        Prior on the weights, p(w_k) = N(mu_w[k], P0^{-1})
+
+        Returns:
+        ------------
+        mu_w: a shape (K, M) array
+        P0: a shape (F, M, M) array (F = 1 when P0 is shared across outputs)
+        """
+        K, M = self.latent_dim, self.n_features
+        if not self.condition_on_fixed_points:
+            return jnp.zeros((K, M)), jnp.eye(M)[None]
+
+        fixed_points = self.fixed_points if self.fixed_points is not None else drift_params['fixed_points']
+        jacobians = self.jacobians if self.jacobians is not None else drift_params['jacobians']
+        lambda_fp = self.lambda_fp if self.lambda_fp is not None else jnp.exp(drift_params['log_lambda_fp'])
+        output_scale = jnp.exp(drift_params['log_output_scale'])
+
+        omegas = self._scaled_omegas(drift_params) # (F, M, K)
+        A, v = vmap(
+            partial(
+                build_A_v, fixed_points, jacobians, biases=self.biases, output_scale=output_scale
+            )
+        )(omegas) # (F, n_constr, M), (F, K, n_constr)
+        Lambda = build_lambda(fixed_points.shape[0], K, lambda_fp, self.jitter) # (n_constr)
+        mu_w, P0 = vmap(
+            partial(conditioned_prior, Lambda=Lambda)
+        )(A, v) # (F, K, M), (F, M, M)
+
+        if self.per_output_lengthscales:
+            mu_w = mu_w[jnp.arange(K), jnp.arange(K)] # output k uses feature set k
+        else:
+            mu_w = mu_w[0]
+        return mu_w, P0
+
+    def drift(self, drift_params: Dict[str, Any], x: jnp.ndarray, t: jnp.ndarray) -> None:
+        return None
+
+    def prior_term(self, drift_params: Dict[str, Any], gp_post: RFFPost) -> float:
+        """
+        Computes sum of -KL[q(w_k)||p(w_k)] across K dimensions.
+
+        Assumes Sigma_q is symmetric.
+        """
+        K, M = gp_post['q_w_mu'].shape
+        mu_w, P0 = self._prior(drift_params)
+        P0 = jnp.broadcast_to(P0, (K, M, M))
+
+        def _kl(mu_q, Sigma_q, mu_p, P_p):
+            diff = mu_q - mu_p
+            return 0.5 * (jnp.sum(P_p * Sigma_q) + diff @ P_p @ diff - M
+                          - jnp.linalg.slogdet(P_p)[1] - jnp.linalg.slogdet(Sigma_q)[1])
+
+        kl = vmap(_kl)(gp_post['q_w_mu'], gp_post['q_w_sigma'], mu_w, P0).sum()
+        return -kl
+
+    def get_posterior_f_mean(
+            self,
+            gp_post: RFFPost,
+            drift_params: Dict[str, Any],
+            xs: jnp.ndarray
+    ) -> jnp.ndarray:
+        """
+        Computes posterior mean of f under q(w) on a grid of points xs, a shape (N_pts, K) array
+        """
+        output_scale = jnp.exp(drift_params['log_output_scale'])
+        Phi = vmap(
+            partial(
+                rff_features, xs, biases=self.biases, output_scale=output_scale
+            )
+        )(self._scaled_omegas(drift_params)) # (F, N_pts, M)
+        f_mean = jnp.sum(Phi * gp_post['q_w_mu'][:, None, :], -1).T # (N_pts, K)
+        return f_mean
+
+    def get_posterior_f_var(
+            self,
+            gp_post: RFFPost,
+            drift_params: Dict[str, Any],
+            xs: jnp.ndarray
+    ) -> jnp.ndarray:
+        """
+        Computes posterior variance of f under q(w) on a grid of points xs, a shape (N_pts, K) array
+        (the K columns are identical unless per_output_lengthscales)
+        """
+        output_scale = jnp.exp(drift_params['log_output_scale'])
+        Phi = vmap(
+            partial(
+                rff_features, xs, biases=self.biases, output_scale=output_scale
+            )
+        )(self._scaled_omegas(drift_params)) # (F, N_pts, M)
+        f_var = jnp.sum((Phi @ gp_post['q_w_sigma']) * Phi, -1).T # (N_pts, K)
+        return f_var
+
+    # --------- Closed-form expectations wrt q(w) and q(x) ----------
+    def f(
+            self,
+            drift_params: Dict[str, Any],
+            key: jr.PRNGKey,
+            t: jnp.ndarray,
+            m: jnp.ndarray,
+            S: jnp.ndarray,
+            gp_post: RFFPost) -> jnp.ndarray:
+        output_scale = jnp.exp(drift_params['log_output_scale'])
+        E_phi, _ = vmap(
+            partial(
+                rff_first_moments, m, S, biases=self.biases, output_scale=output_scale
+            )
+        )(self._scaled_omegas(drift_params)) # (F, M)
+        return jnp.sum(gp_post['q_w_mu'] * E_phi, -1) # (K)
+
+    def ff(
+            self,
+            drift_params: Dict[str, Any],
+            key: jr.PRNGKey,
+            t: jnp.ndarray,
+            m: jnp.ndarray,
+            S: jnp.ndarray,
+            gp_post: RFFPost
+    ) -> jnp.ndarray:
+        output_scale = jnp.exp(drift_params['log_output_scale'])
+        E_phiphiT = vmap(
+            partial(
+                rff_second_moment, m, S, biases=self.biases, output_scale=output_scale
+            )
+        )(self._scaled_omegas(drift_params)) # (F, M, M)
+
+        # sum_k E[f_k^2] = sum_k tr((q_w_sigma[k] + q_w_mu[k] q_w_mu[k]^T) E[phi phi^T])
+        trace = gp_post['q_w_sigma'] + vmap(jnp.outer)(gp_post['q_w_mu'], gp_post['q_w_mu']) # (K, M, M)
+        if not self.per_output_lengthscales:
+            trace = trace.sum(0, keepdims=True) # (1, M, M), all outputs share E[phi phi^T]
+        return jnp.sum(trace * E_phiphiT)
+
+    def dfdx(
+            self,
+            drift_params: Dict[str, Any],
+            key: jr.PRNGKey, t: jnp.ndarray,
+            m: jnp.ndarray,
+            S: jnp.ndarray,
+            gp_post: RFFPost
+    ) -> jnp.ndarray:
+        K, M = gp_post['q_w_mu'].shape
+        output_scale = jnp.exp(drift_params['log_output_scale'])
+        _, E_dphi = vmap(
+            partial(
+                rff_first_moments, m, S, biases=self.biases, output_scale=output_scale
+            )
+        )(self._scaled_omegas(drift_params)) # (F, M, K)
+        return jnp.einsum('km,kmj->kj', gp_post['q_w_mu'], jnp.broadcast_to(E_dphi, (K, M, K))) # (K, K)
+
+    def update_dynamics_params(
+            self,
+            key: jr.PRNGKey,
+            t_grid: jnp.ndarray,
+            marginal_params: MarginalParams,
+            trial_mask: jnp.ndarray,
+            drift_params: Dict[str, Any],
+            inputs: jnp.ndarray,
+            input_effect: jnp.ndarray,
+            sigma: float = 1.
+    ) -> RFFPost:
+        del_t = t_grid[1:] - t_grid[:-1] # (T-1)
+        ms, Ss, SSs = marginal_params['m'], marginal_params['S'], marginal_params['SS']
+        batch_size, T, K = ms.shape
+        M = self.n_features
+        trans_mask = trial_mask[..., :-1] & trial_mask[..., 1:] # (batch_size, T-1)
+
+        omegas = self._scaled_omegas(drift_params) # (F, M, D)
+        output_scale = jnp.exp(drift_params['log_output_scale'])
+        first_moments = partial(rff_first_moments, biases=self.biases, output_scale=output_scale)
+        second_moment = partial(rff_second_moment, biases=self.biases, output_scale=output_scale)
+
+        def _suff_stats(ms, Ss, SSs, inputs, mask):
+            w = mask.astype(ms.dtype) # (T-1)
+            E_phi, E_dphi = vmap(lambda m, S: vmap(partial(first_moments, m, S))(omegas))(ms[:-1], Ss[:-1]) # (T-1, F, M), (T-1, F, M, D)
+            E_phiphiT = vmap(lambda m, S: vmap(partial(second_moment, m, S))(omegas))(ms[:-1], Ss[:-1]) # (T-1, F, M, M)
+            int_E_phiphiT = jnp.einsum('t,tfmn->fmn', w * del_t, E_phiphiT) # (F, M, M)
+
+            # G[k] = sum_t E[phi(x_t) (dx_{t,k} - del_t (B v_t)_k)]
+            input_correction = inputs[:-1] @ input_effect.T # (T-1, K)
+            dm = ms[1:] - ms[:-1] - del_t[:, None] * input_correction # (T-1, K)
+            cov_x_dx = jnp.swapaxes(SSs, -1, -2) - Ss[:-1] # (T-1, K, K), Cov(x_t, x_{t+1} - x_t)
+            E_phi = jnp.broadcast_to(E_phi, (T-1, K, M))
+            E_dphi = jnp.broadcast_to(E_dphi, (T-1, K, M, K))
+            G = jnp.einsum('t,tkm,tk->km', w, E_phi, dm) + jnp.einsum('t,tkmj,tjk->km', w, E_dphi, cov_x_dx) # (K, M)
+            return int_E_phiphiT, G
+
+        int_E_phiphiT, G = vmap(_suff_stats)(ms, Ss, SSs, inputs, trans_mask) # vmap over batches
+        int_E_phiphiT, G = int_E_phiphiT.sum(0), G.sum(0) # (F, M, M), (K, M)
+
+        mu_w, P0 = self._prior(drift_params) # (K, M), (F, M, M)
+        P = P0 + (1 / sigma**2) * int_E_phiphiT # (F, M, M)
+        L_P = jnp.linalg.cholesky(P)
+        q_w_sigma = vmap(lambda L: cho_solve((L, True), jnp.eye(M)))(L_P) # (F, M, M)
+        rhs = (1 / sigma**2) * G + (P0 @ mu_w[..., None])[..., 0] # (K, M)
+        q_w_mu = (q_w_sigma @ rhs[..., None])[..., 0] # (K, M)
+        q_w_sigma = jnp.broadcast_to(q_w_sigma, (K, M, M))
+
+        gp_post = {'q_w_mu': q_w_mu, 'q_w_sigma': q_w_sigma}
         return gp_post

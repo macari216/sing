@@ -10,13 +10,13 @@ from typing import Callable, Dict, Optional
 
 
 def simulate_sde(key: jr.PRNGKey, 
-                x0: jnp.array, 
-                f: Callable[[jnp.array, float], jnp.array], 
+                x0: jnp.ndarray, 
+                f: Callable[[jnp.ndarray, float], jnp.ndarray], 
                 t_max: float, 
                 n_timesteps: int, 
-                inputs: Optional[jnp.array] = None, 
-                input_effect: Optional[jnp.array] = None, 
-                sigma: Optional[Callable[[jnp.array, float], jnp.array]] = None) -> jnp.array:
+                inputs: Optional[jnp.ndarray] = None, 
+                input_effect: Optional[jnp.ndarray] = None, 
+                sigma: Optional[Callable[[jnp.ndarray, float], jnp.ndarray]] = None) -> jnp.ndarray:
     """
     Function for simulating a general SDE with drift f and diffusion sigma
     NOTE: samples a single path; to sample multiple paths one should use vmap
@@ -61,7 +61,7 @@ def simulate_sde(key: jr.PRNGKey,
     _, xs = lax.scan(_step, x0, (keys, ts, inputs))
     return xs
 
-def simulate_gaussian_obs(key: jr.PRNGKey, xs: jnp.array, output_params: Dict[str, jnp.array]) -> jnp.array:
+def simulate_gaussian_obs(key: jr.PRNGKey, xs: jnp.ndarray, output_params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
     """
     Simulate Gaussian observations at every timestep of a latent SDE
 
@@ -83,7 +83,7 @@ def simulate_gaussian_obs(key: jr.PRNGKey, xs: jnp.array, output_params: Dict[st
     gaussian_obs = tfd.Normal(loc=means, scale=jnp.sqrt(R)).sample(seed=key)
     return gaussian_obs
 
-def simulate_poisson_obs(dt: float, key: jr.PRNGKey, xs: jnp.array, output_params: Dict[str, jnp.array], link: Optional[Callable[[float], float]] = None, include_dt: bool = False) -> jnp.array:
+def simulate_poisson_obs(dt: float, key: jr.PRNGKey, xs: jnp.ndarray, output_params: Dict[str, jnp.ndarray], link: Optional[Callable[[float], float]] = None, include_dt: bool = False) -> jnp.ndarray:
     """
     Simulate Poisson observations from a latent SDE.
     y|x ~ Pois(inv_link(Cx + d)*dt)
@@ -115,7 +115,7 @@ def simulate_poisson_obs(dt: float, key: jr.PRNGKey, xs: jnp.array, output_param
     poisson_obs = tfd.Poisson(rate=rate).sample(seed=key) # (n_timesteps, K)
     return poisson_obs
 
-def simulate_generalized_poisson_obs(obs_dim: int, key: jr.PRNGKey, xs: jnp.array, link: Optional[Callable[[float, int], float]] = None) -> jnp.array:
+def simulate_generalized_poisson_obs(obs_dim: int, key: jr.PRNGKey, xs: jnp.ndarray, link: Optional[Callable[[float, int], float]] = None) -> jnp.ndarray:
     """
     Simulate Poisson observations with generalized inverse link functions from a latent SDE.
     y|x ~ Pois(f_n(x)), where inverse link f_n can vary across output dimensions n.

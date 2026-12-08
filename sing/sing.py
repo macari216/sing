@@ -19,7 +19,7 @@ from typing import Any, Dict, Optional, Tuple
 def _symm(M): # be sure to symmetrize gradients wrt E[xxT]
     return 0.5 * (M + jnp.swapaxes(M, -1, -2))
 
-def nat_grad_likelihood(mean_params: MeanParams, t_mask: jnp.array, ys_obs: jnp.array, likelihood: Likelihood, output_params: Dict[str, jnp.array]) -> NaturalParams:
+def nat_grad_likelihood(mean_params: MeanParams, t_mask: jnp.ndarray, ys_obs: jnp.ndarray, likelihood: Likelihood, output_params: Dict[str, jnp.ndarray]) -> NaturalParams:
     """
     Computes the natural gradient of the expected log likelihood under the current variational posterior,
     E_{q(x_i)}[log p(y_i| x_i)] delta(tau_i) , i = 0, 1, ..., T
@@ -43,7 +43,7 @@ def nat_grad_likelihood(mean_params: MeanParams, t_mask: jnp.array, ys_obs: jnp.
         'h': jnp.where(t_mask[:, None], nat_grad['h'], jnp.zeros_like(nat_grad['h']))
     }
 
-def nat_grad_transition(key: jr.PRNGKey, fn: SDE, gp_post: GPPost, drift_params: Dict[str, Any], trial_mask: jnp.array, init_params: InitParams, t_grid: jnp.array, mean_params: MeanParams, inputs: jnp.array, input_effect: jnp.array, sigma: float) -> NaturalParams:
+def nat_grad_transition(key: jr.PRNGKey, fn: SDE, gp_post: GPPost, drift_params: Dict[str, Any], trial_mask: jnp.ndarray, init_params: InitParams, t_grid: jnp.ndarray, mean_params: MeanParams, inputs: jnp.ndarray, input_effect: jnp.ndarray, sigma: float) -> NaturalParams:
     """
     Computes the natural gradient of the expected log prior transition probabilities under the current variational posterior,
     E_{q(x_i, x_{i+1})}[log p(x_{i+1}| x_i)], i = 0, ..., T-1
@@ -103,7 +103,7 @@ def nat_grad_transition(key: jr.PRNGKey, fn: SDE, gp_post: GPPost, drift_params:
 
     return nat_grad
 
-def sing_update(fn: SDE, likelihood: Likelihood, t_grid: jnp.array, key: jr.PRNGKey, ys: jnp.array, t_mask: jnp.array, trial_mask: jnp.array, natural_params: NaturalParams, init_params: InitParams, inputs: jnp.array, gp_post: GPPost, drift_params: Dict[str, Any], output_params: Dict[str, jnp.array], input_effect: jnp.array, sigma: float, rho: float, n_iters: int, jitter=1e-4) -> NaturalParams:
+def sing_update(fn: SDE, likelihood: Likelihood, t_grid: jnp.ndarray, key: jr.PRNGKey, ys: jnp.ndarray, t_mask: jnp.ndarray, trial_mask: jnp.ndarray, natural_params: NaturalParams, init_params: InitParams, inputs: jnp.ndarray, gp_post: GPPost, drift_params: Dict[str, Any], output_params: Dict[str, jnp.ndarray], input_effect: jnp.ndarray, sigma: float, rho: float, n_iters: int, jitter=1e-4) -> NaturalParams:
     """
     Performs a variational inference using SING
 
@@ -188,7 +188,7 @@ def sing_update(fn: SDE, likelihood: Likelihood, t_grid: jnp.array, key: jr.PRNG
 
     return natural_params_final
 
-def compute_elbo_over_batch(key: jr.PRNGKey, ys_obs: jnp.array, t_mask: jnp.array, trial_mask: jnp.array, fn: SDE, likelihood: Likelihood, t_grid: jnp.array, drift_params: Dict[str, Any], init_params: InitParams, output_params: Dict[str, jnp.array], natural_params: NaturalParams, marginal_params: MarginalParams, Ap: float, inputs: jnp.array, input_effect: jnp.array, sigma: float) -> Tuple[float, float, float, float]:
+def compute_elbo_over_batch(key: jr.PRNGKey, ys_obs: jnp.ndarray, t_mask: jnp.ndarray, trial_mask: jnp.ndarray, fn: SDE, likelihood: Likelihood, t_grid: jnp.ndarray, drift_params: Dict[str, Any], init_params: InitParams, output_params: Dict[str, jnp.ndarray], natural_params: NaturalParams, marginal_params: MarginalParams, Ap: float, inputs: jnp.ndarray, input_effect: jnp.ndarray, sigma: float) -> Tuple[float, float, float, float]:
     """
     Compute the ELBO over a batch of trials
     """
@@ -214,22 +214,22 @@ def compute_elbo_over_batch(key: jr.PRNGKey, ys_obs: jnp.array, t_mask: jnp.arra
 def fit_variational_em(key: jr.PRNGKey, 
                        fn: SDE, 
                        likelihood: Likelihood, 
-                       t_grid: jnp.array, 
+                       t_grid: jnp.ndarray, 
                        drift_params: Dict[str, Any], 
                        init_params: InitParams, 
-                       output_params: Dict[str, jnp.array], 
-                       trial_mask: Optional[jnp.array] = None,
+                       output_params: Dict[str, jnp.ndarray], 
+                       trial_mask: Optional[jnp.ndarray] = None,
                        input_signals: Optional[InputSignals] = None,
                        batch_size: Optional[int] = None, 
-                       rho_sched: Optional[jnp.array] = None, 
+                       rho_sched: Optional[jnp.ndarray] = None, 
                        sigma: float = 1.0, 
                        n_iters: int = 25, 
                        n_iters_e: int = 25, 
                        perform_m_step: bool = True, 
                        learn_output_params: bool = True,
                        n_iters_m: int = 25, 
-                       learning_rate: Optional[jnp.array] = None, 
-                       print_interval: int = 1) -> Tuple[MarginalParams, NaturalParams, GPPost, Dict[str, Any], InitParams, Dict[str, jnp.array], jnp.array, list[float]]:
+                       learning_rate: Optional[jnp.ndarray] = None, 
+                       print_interval: int = 1) -> Tuple[MarginalParams, NaturalParams, GPPost, Dict[str, Any], InitParams, Dict[str, jnp.ndarray], jnp.ndarray, list[float]]:
     """
     Performs variational EM (inference and learning) with SING.
 

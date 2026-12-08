@@ -21,7 +21,7 @@ class Kernel(ABC):
         self.latent_dim = latent_dim
 
     @abstractmethod
-    def K(self, x1: jnp.array, x2: jnp.array, kernel_params: Dict[str, Any]) -> float:
+    def K(self, x1: jnp.ndarray, x2: jnp.ndarray, kernel_params: Dict[str, Any]) -> float:
         """
         Evaluates the kernel at inputs x1, x2
         NOTE: K(x1, x2) = K(x2, x1) so the ordering of x1 and x2 doesn't matter
@@ -34,22 +34,22 @@ class Kernel(ABC):
         return NotImplementedError
 
     # --------- Expectations computed with quadrature or Monte Carlo ----------
-    def E_Kxx(self, expectation: Expectation, key: jr.PRNGKey, m: jnp.array, S: jnp.array, kernel_params: Dict[str, Any]) -> float:
+    def E_Kxx(self, expectation: Expectation, key: jr.PRNGKey, m: jnp.ndarray, S: jnp.ndarray, kernel_params: Dict[str, Any]) -> float:
         """Computes E[k(x,x)] wrt q(x) = N(x|m,S)"""
         fn = lambda x: self.K(x, x, kernel_params)
         return expectation.gaussian_int(key=key, fn=fn, m=m, S=S) # scalar
 
-    def E_Kxz(self, expectation: Expectation, key: jr.PRNGKey, z: jnp.array, m: jnp.array, S: jnp.array, kernel_params: Dict[str, Any]) -> float:
+    def E_Kxz(self, expectation: Expectation, key: jr.PRNGKey, z: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, kernel_params: Dict[str, Any]) -> float:
         """Computes E[k(x,z)] wrt q(x) = N(x|m,S)"""
         fn = lambda x: self.K(x, z, kernel_params)
         return expectation.gaussian_int(key=key, fn=fn, m=m, S=S) # scalar
 
-    def E_KzxKxz(self, expectation: Expectation, key: jr.PRNGKey, z1: jnp.array, z2: jnp.array, m: jnp.array, S: jnp.array, kernel_params: Dict[str, Any]) -> float:
+    def E_KzxKxz(self, expectation: Expectation, key: jr.PRNGKey, z1: jnp.ndarray, z2: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, kernel_params: Dict[str, Any]) -> float:
         """Computes E[k(z1,x)k(x,z2)] wrt q(x) = N(x|m,S)"""
         fn = lambda x: self.K(z1, x, kernel_params) * self.K(x, z2, kernel_params)
         return expectation.gaussian_int(key=key, fn=fn, m=m, S=S) # scalar
 
-    def E_dKzxdx(self, expectation: Expectation, key: jr.PRNGKey, z: jnp.array, m: jnp.array, S: jnp.array, kernel_params: Dict[str, Any]) -> jnp.array:
+    def E_dKzxdx(self, expectation: Expectation, key: jr.PRNGKey, z: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, kernel_params: Dict[str, Any]) -> jnp.ndarray:
         """Computes E[dk(z,x)/dx] wrt q(x) = N(x|m,S)."""
         fn = grad(partial(self.K, z, kernel_params=kernel_params))
         return expectation.gaussian_int(key=key, fn=fn, m=m, S=S) # (D)
@@ -61,7 +61,7 @@ class RBF(Kernel):
     def __init__(self, latent_dim: int = 1) -> None:
         super().__init__(latent_dim)
 
-    def K(self, x1: jnp.array, x2: jnp.array, kernel_params: Dict[str, jnp.array]) -> float:
+    def K(self, x1: jnp.ndarray, x2: jnp.ndarray, kernel_params: Dict[str, jnp.ndarray]) -> float:
         """
         Params:
         -------------
@@ -74,16 +74,16 @@ class RBF(Kernel):
         return kernel_params["output_scale"]**2 * jnp.exp(-0.5 * sq_diffs) # scalar
 
     # --------- Closed-form expectations ----------
-    def E_Kxx(self, expectation: Expectation, key: jr.PRNGKey, m: jnp.array, S: jnp.array, kernel_params: Dict[str, jnp.array]) -> float:
+    def E_Kxx(self, expectation: Expectation, key: jr.PRNGKey, m: jnp.ndarray, S: jnp.ndarray, kernel_params: Dict[str, jnp.ndarray]) -> float:
         return kernel_params["output_scale"]**2 # scalar
 
-    def E_Kxz(self, expectation: Expectation, key: jr.PRNGKey, z: jnp.array, m: jnp.array, S: jnp.array, kernel_params: Dict[str, jnp.array], **kwargs) -> float:
+    def E_Kxz(self, expectation: Expectation, key: jr.PRNGKey, z: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, kernel_params: Dict[str, jnp.ndarray], **kwargs) -> float:
         K = len(m)
         integral = tfd.MultivariateNormalFullCovariance(m, S + jnp.diag(kernel_params["length_scales"]**2)).prob(z)
         const = kernel_params["output_scale"]**2 * jnp.sqrt((2 * jnp.pi)**K) * kernel_params["length_scales"].prod()
         return const * integral
 
-    def E_KzxKxz(self, expectation: Expectation, key: jr.PRNGKey, z1: jnp.array, z2: jnp.array, m: jnp.array, S: jnp.array, kernel_params: Dict[str, jnp.array], **kwargs) -> float:
+    def E_KzxKxz(self, expectation: Expectation, key: jr.PRNGKey, z1: jnp.ndarray, z2: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, kernel_params: Dict[str, jnp.ndarray], **kwargs) -> float:
         K = len(m)
         squared_length_scales = kernel_params["length_scales"]**2
 
@@ -99,7 +99,7 @@ class RBF(Kernel):
 
         return const * prob1 * prob2
 
-    def E_dKzxdx(self, expectation: Expectation, key: jr.PRNGKey, z: jnp.array, m: jnp.array, S: jnp.array, kernel_params: Dict[str, jnp.array], **kwargs) -> jnp.array:
+    def E_dKzxdx(self, expectation: Expectation, key: jr.PRNGKey, z: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, kernel_params: Dict[str, jnp.ndarray], **kwargs) -> jnp.ndarray:
         Psi1 = self.E_Kxz(expectation, key, z, m, S, kernel_params)
         L = jnp.diag(kernel_params["length_scales"]**2)
         return Psi1 * jnp.linalg.solve(L + S, z - m) # (D, )
@@ -115,7 +115,7 @@ class SimpleLinear(Kernel):
         super().__init__(latent_dim)
         self.noise_var = noise_var
 
-    def K(self, x1: jnp.array, x2: jnp.array, kernel_params = None) -> float:
+    def K(self, x1: jnp.ndarray, x2: jnp.ndarray, kernel_params = None) -> float:
         """Linear kernel with M = I, c = 0"""
         return (x1 * x2).sum() + self.noise_var
 
@@ -129,7 +129,7 @@ class Linear(Kernel):
         super().__init__(latent_dim)
         self.noise_var = noise_var
 
-    def K(self, x1: jnp.array, x2: jnp.array, kernel_params: Dict[str, jnp.array]) -> float:
+    def K(self, x1: jnp.ndarray, x2: jnp.ndarray, kernel_params: Dict[str, jnp.ndarray]) -> float:
         """
         Params:
         -------------
@@ -150,7 +150,7 @@ class FullLinear(Kernel):
     def __init__(self, latent_dim: int = 1) -> None:
         super().__init__(latent_dim)
 
-    def K(self, x1: jnp.array, x2: jnp.array, kernel_params: Dict[str, jnp.array]) -> float:
+    def K(self, x1: jnp.ndarray, x2: jnp.ndarray, kernel_params: Dict[str, jnp.ndarray]) -> float:
         """
         Params:
         -------------
@@ -169,7 +169,7 @@ class SSL(Kernel):
     """
     The smoothly switching linear kernel introduced by Hu et al., 2024
     """
-    def __init__(self, linear_kernel: Union[SimpleLinear, Linear, FullLinear], basis_set: Callable[[jnp.array], jnp.array], latent_dim: int = 1) -> None:
+    def __init__(self, linear_kernel: Union[SimpleLinear, Linear, FullLinear], basis_set: Callable[[jnp.ndarray], jnp.ndarray], latent_dim: int = 1) -> None:
         """
         Params:
         -------------
@@ -181,7 +181,7 @@ class SSL(Kernel):
         self.linear_kernel = linear_kernel
         self.basis_set = basis_set
 
-    def construct_partition(self, x: jnp.array, W: jnp.array, log_tau: float) -> jnp.array:
+    def construct_partition(self, x: jnp.ndarray, W: jnp.ndarray, log_tau: float) -> jnp.ndarray:
         """
         Construct partition function pi at a given latent space location x
         """
@@ -189,7 +189,7 @@ class SSL(Kernel):
         pi = tfb.SoftmaxCentered().forward(activations / jnp.exp(log_tau))
         return pi
 
-    def K(self, x1: jnp.array, x2: jnp.array, kernel_params: Dict[str, jnp.array]) -> float:
+    def K(self, x1: jnp.ndarray, x2: jnp.ndarray, kernel_params: Dict[str, jnp.ndarray]) -> float:
         """
         Compute smoothly switching linear (SSL) kernel
 

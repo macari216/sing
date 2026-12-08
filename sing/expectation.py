@@ -26,7 +26,7 @@ class Expectation(ABC):
         super().__init__()
 
     @abstractmethod
-    def gaussian_int(self, fn: Callable[jnp.array, jnp.array], m: jnp.array, S: jnp.array, **kwargs) -> jnp.array:
+    def gaussian_int(self, fn: Callable[jnp.ndarray, jnp.ndarray], m: jnp.ndarray, S: jnp.ndarray, **kwargs) -> jnp.ndarray:
         """
         Approximates E[f(x)], x ~ N(m, S)
 
@@ -55,7 +55,7 @@ class GaussHermiteQuadrature(Expectation):
         super().__init__(D)
         self.weights, self.unit_sigmas = self.compute_weights_and_sigmas(D, n_quad)
 
-    def compute_weights_and_sigmas(self, D: int, n_quad: int) -> Tuple[jnp.array, jnp.array]:
+    def compute_weights_and_sigmas(self, D: int, n_quad: int) -> Tuple[jnp.ndarray, jnp.ndarray]:
         """
         Computes weights and sigma-points for Gauss-Hermite quadrature
         """
@@ -67,7 +67,7 @@ class GaussHermiteQuadrature(Expectation):
         unit_sigmas = jnp.stack(jnp.meshgrid(*samples_rep), axis=-1).reshape(-1, D)
         return weights, unit_sigmas
     
-    def gaussian_int(self, fn: Callable[jnp.array, jnp.array], m: jnp.array, S: jnp.array, **kwargs) -> jnp.array:
+    def gaussian_int(self, fn: Callable[jnp.ndarray, jnp.ndarray], m: jnp.ndarray, S: jnp.ndarray, **kwargs) -> jnp.ndarray:
         sigmas = m + (jnp.linalg.cholesky(S) @ self.unit_sigmas[...,None]).squeeze(-1)
         return jnp.tensordot(self.weights, vmap(fn)(sigmas), axes=(0, 0)) # same shape as output of f
 
@@ -81,7 +81,7 @@ class MonteCarlo(Expectation):
         super().__init__(D)
         self.N = N
     
-    def gaussian_int(self, key: jr.PRNGKey, fn: Callable[jnp.array, jnp.array], m: jnp.array, S: jnp.array) -> jnp.array:
+    def gaussian_int(self, key: jr.PRNGKey, fn: Callable[jnp.ndarray, jnp.ndarray], m: jnp.ndarray, S: jnp.ndarray) -> jnp.ndarray:
         z = tfd.Normal(loc = 0., scale=1.).sample(sample_shape=(self.N, self.D), seed=key)
         L = cholesky(S, lower=True)
         samps = m[None,:] + z @ L.T # (N, D) # reparameterization trick

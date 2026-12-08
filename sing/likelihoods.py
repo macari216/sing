@@ -17,7 +17,7 @@ class Likelihood(ABC):
     """
     Represents the likelihood model
     """
-    def __init__(self, ys_obs: jnp.array, t_mask: jnp.array) -> None:
+    def __init__(self, ys_obs: jnp.ndarray, t_mask: jnp.ndarray) -> None:
         """
         Params:
         ------------
@@ -28,7 +28,7 @@ class Likelihood(ABC):
         self.t_mask = t_mask
 
     @abstractmethod
-    def ell(self, y: jnp.array, mean: jnp.array, var: jnp.array, output_params: Dict[str, jnp.array]) -> float:
+    def ell(self, y: jnp.ndarray, mean: jnp.ndarray, var: jnp.ndarray, output_params: Dict[str, jnp.ndarray]) -> float:
         """
         Computes the expected log likelihood
         E_{q(x_i)}[log p(y_i | x_i)]
@@ -47,7 +47,7 @@ class Likelihood(ABC):
         """
         raise NotImplementedError
 
-    def grad_ell(self, mean_params: MeanParams, y: jnp.array, output_params: Dict[str, jnp.array]) -> Tuple[jnp.array, jnp.array]:
+    def grad_ell(self, mean_params: MeanParams, y: jnp.ndarray, output_params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
         """
         Compute gradient of expected log-likelihood **along a single output dimension** wrt mean parameters 
         of the Gaussian distribution q(x_i)
@@ -79,7 +79,7 @@ class Likelihood(ABC):
         grad_mu2 = beta * jnp.outer(c, c) # (D, D)
         return grad_mu1, grad_mu2
     
-    def ell_over_obs_dims(self, y: jnp.array, marginal_params: MarginalParams, output_params: Dict[str, jnp.array]) -> float:
+    def ell_over_obs_dims(self, y: jnp.ndarray, marginal_params: MarginalParams, output_params: Dict[str, jnp.ndarray]) -> float:
         """
         Compute the expected log-likelihood across all output dimensions
         """
@@ -89,7 +89,7 @@ class Likelihood(ABC):
         vars = vmap(lambda c: jnp.dot(c, S @ c))(C) # (N)
         return vmap(self.ell)(y, means, vars, output_params).sum()
 
-    def ell_over_time(self, ys: jnp.array, marginal_params: MarginalParams, t_mask: jnp.array, output_params: Dict[str, jnp.array]) -> float:
+    def ell_over_time(self, ys: jnp.ndarray, marginal_params: MarginalParams, t_mask: jnp.ndarray, output_params: Dict[str, jnp.ndarray]) -> float:
         """
         Compute the expected log-likelihood across all output dimensions and across the time grid tau, taking into account masking observations
         sum_{i=0}^T E_{q(x_i)}[log p(y(tau_i) | x_i)] delta(tau_i)
@@ -98,7 +98,7 @@ class Likelihood(ABC):
         ell_on_grid = vmap(partial(self.ell_over_obs_dims, output_params=output_params))(ys, marginal_params)
         return (ell_on_grid * t_mask).sum()
 
-    def update_output_params(self, marginal_params: MarginalParams, key: jr.PRNGKey, output_params: Dict[str, jnp.array], loss_fn: Callable[[jr.PRNGKey, jnp.array], float], n_iters_m: int = 200, learning_rate: int = .08, **kwargs) -> Dict[str, jnp.array]:
+    def update_output_params(self, marginal_params: MarginalParams, key: jr.PRNGKey, output_params: Dict[str, jnp.ndarray], loss_fn: Callable[[jr.PRNGKey, jnp.ndarray], float], n_iters_m: int = 200, learning_rate: int = .08, **kwargs) -> Dict[str, jnp.ndarray]:
         """
         Updates the output parameters during the M-step of the variational expectation-maximization (vEM) algorithm
         By default, learn output parameters with SGD
@@ -123,16 +123,16 @@ class Gaussian(Likelihood):
     """
     A Gaussian likelihood with diagonal covariance, y ~ N(Cx + d, R)
     """
-    def __init__(self, ys_obs: jnp.array, t_mask: jnp.array) -> None:
+    def __init__(self, ys_obs: jnp.ndarray, t_mask: jnp.ndarray) -> None:
         super().__init__(ys_obs, t_mask)
 
-    def ell(self, y: jnp.array, mean: jnp.array, var: jnp.array, output_params: Dict[str, jnp.array]) -> float:
+    def ell(self, y: jnp.ndarray, mean: jnp.ndarray, var: jnp.ndarray, output_params: Dict[str, jnp.ndarray]) -> float:
         r = output_params['R']
         ll = tfd.Normal(mean, jnp.sqrt(r)).log_prob(y)
         correction = -0.5 * var / r
         return ll + correction
     
-    def update_output_params(self, marginal_params: MarginalParams, ys: jnp.array, t_mask: jnp.array, **kwargs) -> Dict[str, jnp.array]:
+    def update_output_params(self, marginal_params: MarginalParams, ys: jnp.ndarray, t_mask: jnp.ndarray, **kwargs) -> Dict[str, jnp.ndarray]:
         """
         Perform closed-form updates for output mapping parameters for Gaussian likelihood model according to Hu et al., 2025
 
@@ -180,7 +180,7 @@ class NonlinearGaussian(Likelihood):
     where inv_link is applied element-wise
     """
 
-    def __init__(self, ys_obs: jnp.array, t_mask: jnp.array, link: Callable[[float], float], n_quad: int = 100) -> None:
+    def __init__(self, ys_obs: jnp.ndarray, t_mask: jnp.ndarray, link: Callable[[float], float], n_quad: int = 100) -> None:
         """
         Params:
         --------------
@@ -194,7 +194,7 @@ class NonlinearGaussian(Likelihood):
         self.link = link
         self.quadrature = GaussHermiteQuadrature(1, n_quad=n_quad)
 
-    def ell(self, y: jnp.array, mean: jnp.array, var: jnp.array, output_params: Dict[str, jnp.array]) -> float:
+    def ell(self, y: jnp.ndarray, mean: jnp.ndarray, var: jnp.ndarray, output_params: Dict[str, jnp.ndarray]) -> float:
         r = output_params['R']
         fn = lambda u: tfd.Normal(self.link(u), jnp.sqrt(r)).log_prob(y)
         return self.quadrature.gaussian_int(fn, mean.reshape(1), var.reshape((1, 1))).squeeze(-1)
@@ -203,7 +203,7 @@ class Poisson(Likelihood):
     """
     Poisson likelihood class, y ~ Pois(g(Cx + d)*dt), where g is a pre-specified inverse link function
     """
-    def __init__(self, ys_obs: jnp.array, t_mask: jnp.array, dt: float, link: Optional[Callable[[float], float]] = None, include_dt: bool = False, n_quad: int = 20) -> None:
+    def __init__(self, ys_obs: jnp.ndarray, t_mask: jnp.ndarray, dt: float, link: Optional[Callable[[float], float]] = None, include_dt: bool = False, n_quad: int = 20) -> None:
         """
         Params:
         --------------
@@ -221,7 +221,7 @@ class Poisson(Likelihood):
         self.include_dt = include_dt
         self.quadrature = GaussHermiteQuadrature(1, n_quad=n_quad)
     
-    def ell(self, y: jnp.array, mean: jnp.array, var: jnp.array, output_params = None) -> float:
+    def ell(self, y: jnp.ndarray, mean: jnp.ndarray, var: jnp.ndarray, output_params = None) -> float:
         """
         Compute expectation E[log Pois(y|inv_link(u))] wrt q(u) = N(u|mean, var).
         Here, we can view u = c^Tx + d, so mean = c^Tm + d and var = c^TSc
@@ -248,13 +248,13 @@ class PoissonProcess(Likelihood):
     """
     Poisson process likelihood class, t_i|x ~ PP(g(Cx+d))
     """
-    def __init__(self, ys_obs: jnp.array, t_mask: jnp.array, dt: float, link: Optional[Callable[[float], float]] = None, n_quad: int = 20) -> None:
+    def __init__(self, ys_obs: jnp.ndarray, t_mask: jnp.ndarray, dt: float, link: Optional[Callable[[float], float]] = None, n_quad: int = 20) -> None:
         super().__init__(ys_obs, t_mask)
         self.dt = dt
         self.link = link
         self.quadrature = GaussHermiteQuadrature(1, n_quad=n_quad)
 
-    def ell(self, y: jnp.array, mean: jnp.array, var: jnp.array, output_params = None) -> float:
+    def ell(self, y: jnp.ndarray, mean: jnp.ndarray, var: jnp.ndarray, output_params = None) -> float:
         # for Poisson Process likelihood, each time step gets a "continuous" part (from discretized integral) and "jump" part (if there is an observation at that time step)
         if self.link is None: # Denotes 'exp' link
             ell_cont = -self.dt * jnp.exp(mean + 0.5 * var)
@@ -274,7 +274,7 @@ class GeneralizedPoisson(Likelihood):
 
     This is used for the synthetic place cell model in the demo notebooks and in the paper Hu et al., 2025
     """
-    def __init__(self, latent_dim: int, ys_obs: jnp.array, t_mask: jnp.array, link: Callable[[float, int], float], n_quad: int = 5) -> None:
+    def __init__(self, latent_dim: int, ys_obs: jnp.ndarray, t_mask: jnp.ndarray, link: Callable[[float, int], float], n_quad: int = 5) -> None:
         """
         Params:
         --------------
@@ -287,12 +287,12 @@ class GeneralizedPoisson(Likelihood):
         # NOTE: Expectations approximated over D dimensions due to different rate function per obs dimension
         self.quadrature = GaussHermiteQuadrature(latent_dim, n_quad=n_quad) 
         
-    def ell(self, y: jnp.array, mean: jnp.array, var: jnp.array, output_params: Dict[str, jnp.array]) -> float:
+    def ell(self, y: jnp.ndarray, mean: jnp.ndarray, var: jnp.ndarray, output_params: Dict[str, jnp.ndarray]) -> float:
         idx = output_params['obs_idx'].astype(int)
         fn = lambda u: tfd.Poisson(rate=self.link(u, idx)).log_prob(y)
         return self.quadrature.gaussian_int(fn, mean, var)
         
-    def grad_ell(self, mean_params: MeanParams, y: jnp.array, output_params: Dict[str, jnp.array]) -> Tuple[jnp.array, jnp.array]:
+    def grad_ell(self, mean_params: MeanParams, y: jnp.ndarray, output_params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
         Ex, ExxT = mean_params['Ex'], mean_params['ExxT']
 
         # Compute gradients directly i.e. without the chain rule
@@ -301,5 +301,5 @@ class GeneralizedPoisson(Likelihood):
 
         return grad_mu1, grad_mu2
     
-    def ell_over_obs_dims(self, y: jnp.array, marginal_params: MarginalParams, output_params: Dict[str, jnp.array]) -> float:
+    def ell_over_obs_dims(self, y: jnp.ndarray, marginal_params: MarginalParams, output_params: Dict[str, jnp.ndarray]) -> float:
         return vmap(lambda y, output_params: self.ell(y, marginal_params['m'], marginal_params['S'], output_params))(y, output_params).sum()

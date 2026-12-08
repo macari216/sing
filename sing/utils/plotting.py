@@ -13,7 +13,7 @@ from matplotlib import ticker, cm, colors
 
 from typing import Callable, Optional
 
-def transform_vector_field(f: Callable[jnp.array, jnp.array], dim: int, P: Optional[jnp.array] = None, offset: Optional[jnp.array] = None):
+def transform_vector_field(f: Callable[jnp.ndarray, jnp.ndarray], dim: int, P: Optional[jnp.ndarray] = None, offset: Optional[jnp.ndarray] = None):
     """
     Transforms a vector field according to x' = Px + offset 
 
@@ -40,7 +40,7 @@ def transform_vector_field(f: Callable[jnp.array, jnp.array], dim: int, P: Optio
         return P @ f(x_inf)
     return f_trans
 
-def plot_latents_over_time(t_grid: jnp.array, latents_mean: jnp.array, latents_cov: Optional[jnp.array] = None, ax = None, figsize = (4, 3), fontsize = 12, color = 'red', alpha = 0.2):
+def plot_latents_over_time(t_grid: jnp.ndarray, latents_mean: jnp.ndarray, latents_cov: Optional[jnp.ndarray] = None, ax = None, figsize = (4, 3), fontsize = 12, color = 'red', alpha = 0.2):
     """
     Plots latent trajectories over time
 
@@ -71,7 +71,7 @@ def plot_latents_over_time(t_grid: jnp.array, latents_mean: jnp.array, latents_c
     ax.set_ylabel(r"$x(t)$", fontsize=fontsize)
     return ax
 
-def plot_dynamics_1d(dynamics_fn: Callable[jnp.array, jnp.array], dynamics_var_fn: Optional[Callable[jnp.array, jnp.array]] = None, xlim = (-2, 2), n_xpts = 20, ax = None, figsize = (4, 3), fontsize = 12, color = 'blue', alpha = 0.2):
+def plot_dynamics_1d(dynamics_fn: Callable[jnp.ndarray, jnp.ndarray], dynamics_var_fn: Optional[Callable[jnp.ndarray, jnp.ndarray]] = None, xlim = (-2, 2), n_xpts = 20, ax = None, figsize = (4, 3), fontsize = 12, color = 'blue', alpha = 0.2):
     """
     Plots a 1D dynamics function. 
 
@@ -99,7 +99,7 @@ def plot_dynamics_1d(dynamics_fn: Callable[jnp.array, jnp.array], dynamics_var_f
     ax.set_ylabel(r"$f(x)$", fontsize=fontsize)
     return ax
 
-def plot_dynamics_and_latents_2d(dynamics_fn: Callable[jnp.array, jnp.array], latents: Optional[jnp.array]=None, xlim=(-2, 2), ylim=(-2, 2), n_xpts=20, n_ypts=20, ax=None, figsize=(3, 3), fontsize=12, latents_alpha=1., dynamics_alpha=1.):
+def plot_dynamics_and_latents_2d(dynamics_fn: Callable[jnp.ndarray, jnp.ndarray], latents: Optional[jnp.ndarray]=None, xlim=(-2, 2), ylim=(-2, 2), n_xpts=20, n_ypts=20, ax=None, figsize=(3, 3), fontsize=12, latents_alpha=1., dynamics_alpha=1.):
     """
     Plots a 2D dynamics function. 
 
@@ -131,7 +131,7 @@ def plot_dynamics_and_latents_2d(dynamics_fn: Callable[jnp.array, jnp.array], la
     ax.set_ylim(*ylim)
     return ax
 
-def plot_dynamics_variance_2d(dynamics_var_fn: Callable[jnp.array, jnp.array], log_levels: jnp.array, xlim=(-2, 2), ylim=(-2, 2), n_xpts=40, n_ypts=40, fig=None, ax=None, figsize=(3, 3), fontsize=12, cmap='Purples'):
+def plot_dynamics_variance_2d(dynamics_var_fn: Callable[jnp.ndarray, jnp.ndarray], log_levels: jnp.ndarray, xlim=(-2, 2), ylim=(-2, 2), n_xpts=40, n_ypts=40, fig=None, ax=None, figsize=(3, 3), fontsize=12, cmap='Purples'):
     """
     Plots the variance of 2D dynamics as a filled contour plot.
 
@@ -160,7 +160,7 @@ def plot_dynamics_variance_2d(dynamics_var_fn: Callable[jnp.array, jnp.array], l
     ax.set_ylabel(r"$x_2$", fontsize=fontsize)
     return fig, ax, contour
 
-def plot_slow_points_2d(dynamics_mean_fn: Callable[jnp.array, jnp.array], dynamics_var_fn: Callable[jnp.array, jnp.array], xlim=(-2, 2), ylim=(-2, 2), n_xpts=20, n_ypts=20, eps=0.1, alpha=0.6, fig=None, ax=None, figsize=(5, 5)):
+def plot_slow_points_2d(dynamics_mean_fn: Callable[jnp.ndarray, jnp.ndarray], dynamics_var_fn: Callable[jnp.ndarray, jnp.ndarray], xlim=(-2, 2), ylim=(-2, 2), n_xpts=20, n_ypts=20, eps=0.1, alpha=0.6, fig=None, ax=None, figsize=(5, 5)):
     """
     Identifies slow points in 2D dynamics.
 
@@ -188,7 +188,7 @@ def plot_slow_points_2d(dynamics_mean_fn: Callable[jnp.array, jnp.array], dynami
     im = ax.imshow(slow_point_probs_grid, vmin=0, vmax=1, alpha=alpha, interpolation='bilinear', extent=[xlim[0], xlim[1], ylim[0], ylim[1]], cmap='Purples', origin='lower', aspect='auto') 
     return ax, im
     
-def plot_most_likely_states(kernel: Kernel, dynamics_fn: Callable[jnp.array, jnp.array], kernel_params: dict[jnp.array, jnp.array], color_names: list, xlim=(-2, 2), ylim=(-2, 2), n_xpts=20, n_ypts=20, scale=50, alpha=0.7, ax=None, figsize=(3, 3), fontsize=12):
+def plot_most_likely_states(kernel: Kernel, dynamics_fn: Callable[jnp.ndarray, jnp.ndarray], kernel_params: dict[jnp.ndarray, jnp.ndarray], color_names: list, xlim=(-2, 2), ylim=(-2, 2), n_xpts=20, n_ypts=20, scale=50, alpha=0.7, ax=None, figsize=(3, 3), fontsize=12):
     """
     For the SSL kernel: plots the most likely state in the latent space according to the learned partition function
     """ 
@@ -213,7 +213,7 @@ def plot_most_likely_states(kernel: Kernel, dynamics_fn: Callable[jnp.array, jnp
     ax.set_ylim(*ylim)
     return ax
     
-def plot_spikes(spikes: jnp.array, t_grid: jnp.array, t_max: float, figsize=(4, 3), ax=None):
+def plot_spikes(spikes: jnp.ndarray, t_grid: jnp.ndarray, t_max: float, figsize=(4, 3), ax=None):
     """
     Plots (binary) spike times for a given trial.
 

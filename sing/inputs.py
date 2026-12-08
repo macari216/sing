@@ -14,7 +14,7 @@ class InputSignals:
     """
     Represent inputs to latent dynamics
     """
-    def __init__(self, v: jnp.array) -> None:
+    def __init__(self, v: jnp.ndarray) -> None:
         """
         Params:
         --------------
@@ -22,7 +22,7 @@ class InputSignals:
         """
         self.v = v
 
-    def update_input_effect(self, key: jr.PRNGKey, fn: SDE, t_grid: jnp.array, marginal_params: MarginalParams, trial_mask: jnp.array, inputs: jnp.array, gp_post: GPPost, drift_params: Dict[str, Any], jitter: float = 1e-4) -> jnp.array:
+    def update_input_effect(self, key: jr.PRNGKey, fn: SDE, t_grid: jnp.ndarray, marginal_params: MarginalParams, trial_mask: jnp.ndarray, inputs: jnp.ndarray, gp_post: GPPost, drift_params: Dict[str, Any], jitter: float = 1e-4) -> jnp.ndarray:
         """
         For the model dx(t) = {f(x(t)) + B v(t)} dt + dW(t), computes closed-form update for input effect matrix B
 

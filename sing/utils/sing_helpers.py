@@ -24,12 +24,12 @@ class GaussianPotential(NamedTuple):
   """
   Represents a Gaussian potential phi(x_i, x_j).
   """
-  J_diag_1: jnp.array
-  J_diag_2: jnp.array
-  h_1: jnp.array
-  h_2: jnp.array
-  J_lower_diag: jnp.array
-  log_Z: jnp.array
+  J_diag_1: jnp.ndarray
+  J_diag_2: jnp.ndarray
+  h_1: jnp.ndarray
+  h_2: jnp.ndarray
+  J_lower_diag: jnp.ndarray
+  log_Z: jnp.ndarray
   active_pair: jnp.bool_
 
 
@@ -70,7 +70,7 @@ def combine_elt(a: GaussianPotential, b: GaussianPotential) -> GaussianPotential
 
     return lax.cond(act, do_combine, pass_through, operand=None)
 
-def compute_log_normalizer_parallel(precision_diag_blocks: jnp.array, precision_lower_diag_blocks: jnp.array, linear_potential: jnp.array, trial_mask: jnp.array, jitter=1e-3) -> float:
+def compute_log_normalizer_parallel(precision_diag_blocks: jnp.ndarray, precision_lower_diag_blocks: jnp.ndarray, linear_potential: jnp.ndarray, trial_mask: jnp.ndarray, jitter=1e-3) -> float:
     """
     Implements the parallelized log normalizer computation from Hu et al., 2025 for a linear, Gaussian Markov chain
 
@@ -112,7 +112,7 @@ def compute_log_normalizer_parallel(precision_diag_blocks: jnp.array, precision_
     log_normalizer = scanned.log_Z[-1]
     return log_normalizer
 
-def natural_to_mean_params(natural_params: NaturalParams, trial_mask: jnp.array, jitter=1e-3) -> Tuple[MeanParams, float]:
+def natural_to_mean_params(natural_params: NaturalParams, trial_mask: jnp.ndarray, jitter=1e-3) -> Tuple[MeanParams, float]:
     """
     Parallel conversion between natural and mean parameters in a linear, Gaussian Markov chain
     Implemented by differentiating the log-normalizer 
@@ -129,7 +129,7 @@ def natural_to_mean_params(natural_params: NaturalParams, trial_mask: jnp.array,
     Ex = grads[2]
     return {'Ex': Ex, 'ExxT': ExxT, 'ExxnT': ExxnT}, log_normalizer
 
-def natural_to_marginal_params(natural_params: NaturalParams, trial_mask: jnp.array) -> Tuple[MarginalParams, float]:
+def natural_to_marginal_params(natural_params: NaturalParams, trial_mask: jnp.ndarray) -> Tuple[MarginalParams, float]:
     """
     Parallel conversion between natural and marginal parameters in a linear, Gaussian Markov chain
     """
@@ -156,7 +156,7 @@ def marginal_to_mean_params(marginal_params: MarginalParams) -> MeanParams:
     outer = vmap(lambda x1, x2: jnp.outer(x1, x2))
     return {'Ex': m, 'ExxT': S + outer(m, m), 'ExxnT': SS + outer(m[1:], m[:(T-1)])}
 
-def dynamics_to_natural_params(A: jnp.array, b: jnp.array, Q: jnp.array, trial_mask: jnp.array) -> NaturalParams:
+def dynamics_to_natural_params(A: jnp.ndarray, b: jnp.ndarray, Q: jnp.ndarray, trial_mask: jnp.ndarray) -> NaturalParams:
     """
     Function for computing the natural parameters from parameters A, b, Q of a linear, Gaussian Markov chain
     
@@ -191,7 +191,7 @@ def dynamics_to_natural_params(A: jnp.array, b: jnp.array, Q: jnp.array, trial_m
 
     return {'J': (-1/2)*J_diag, 'L': (-1)*J_lower_diag, 'h': h}
 
-def mean_to_natural_params(mean_params: MeanParams, trial_mask: jnp.array, jitter=1e-8) -> NaturalParams: 
+def mean_to_natural_params(mean_params: MeanParams, trial_mask: jnp.ndarray, jitter=1e-8) -> NaturalParams: 
     """
     Conversion between mean and natural parameters in a linear, Gaussian Markov chain
     """
@@ -228,8 +228,8 @@ class InitParams(TypedDict):
     - mu0: the initial mean
     - V0: the inial covariance
     """
-    mu0: jnp.array
-    V0: jnp.array
+    mu0: jnp.ndarray
+    V0: jnp.ndarray
 
 def compute_gaussian_entropy(natural_params: NaturalParams, marginal_params: MarginalParams, log_normalizer: float) -> float:
     """
@@ -247,7 +247,7 @@ def compute_gaussian_entropy(natural_params: NaturalParams, marginal_params: Mar
     tr_term += (Ex * natural_params['h']).sum()
     return log_normalizer - tr_term
 
-def compute_neg_CE_initial(m0: jnp.array, S0: jnp.array, mu0: jnp.array, V0: jnp.array) -> float:
+def compute_neg_CE_initial(m0: jnp.ndarray, S0: jnp.ndarray, mu0: jnp.ndarray, V0: jnp.ndarray) -> float:
     """
     Computes the negative cross-entropy
     E_{q(x0)}[log p(x0)], where q(x0) = N(x0 | m0, S0)
@@ -256,7 +256,7 @@ def compute_neg_CE_initial(m0: jnp.array, S0: jnp.array, mu0: jnp.array, V0: jnp
     q = tfd.MultivariateNormalFullCovariance(loc = m0, covariance_matrix = S0)
     return -q.cross_entropy(p)
 
-def compute_neg_CE_single(fn: SDE, gp_post: GPPost, drift_params: Dict[str, Any], key: jr.PRNGKey, t: float, del_t: float, mt: jnp.array, mt_next: jnp.array, St: jnp.array, St_next: jnp.array, SS: jnp.array, input_t: jnp.array, input_effect: jnp.array, sigma=1.) -> float:
+def compute_neg_CE_single(fn: SDE, gp_post: GPPost, drift_params: Dict[str, Any], key: jr.PRNGKey, t: float, del_t: float, mt: jnp.ndarray, mt_next: jnp.ndarray, St: jnp.ndarray, St_next: jnp.ndarray, SS: jnp.ndarray, input_t: jnp.ndarray, input_effect: jnp.ndarray, sigma=1.) -> float:
     """
     Computes the negative cross-entropy
     E_f[[E_q[log p(x_{i+1}|x_i)]] 
@@ -304,7 +304,7 @@ def compute_neg_CE_single(fn: SDE, gp_post: GPPost, drift_params: Dict[str, Any]
     trm *= -1.0 / (2 * del_t * sigma**2)
     return const + trm
 
-def compute_neg_CE(t_grid: jnp.array, fn: SDE, gp_post: GPPost, drift_params: Dict[str, Any], init_params: InitParams, key: jr.PRNGKey, marginal_params: MarginalParams, inputs: jnp.array, trial_mask: jnp.array, input_effect: jnp.array, sigma=1.) -> float:
+def compute_neg_CE(t_grid: jnp.ndarray, fn: SDE, gp_post: GPPost, drift_params: Dict[str, Any], init_params: InitParams, key: jr.PRNGKey, marginal_params: MarginalParams, inputs: jnp.ndarray, trial_mask: jnp.ndarray, input_effect: jnp.ndarray, sigma=1.) -> float:
     """
     Computes total expected negative cross entropy, -E_f[E_q[log p(x_0,...,x_T)].
     """
@@ -325,7 +325,7 @@ def compute_neg_CE(t_grid: jnp.array, fn: SDE, gp_post: GPPost, drift_params: Di
     neg_CE_rest = (neg_CE_rest * trans_mask).sum()
     return neg_CE_init + neg_CE_rest
 
-def update_init_params(m0: jnp.array, S0: jnp.array) -> InitParams:
+def update_init_params(m0: jnp.ndarray, S0: jnp.ndarray) -> InitParams:
     """
     Updates the initial mean mu0 and covariance V0 of the prior
 
@@ -339,8 +339,8 @@ def update_init_params(m0: jnp.array, S0: jnp.array) -> InitParams:
     return init_params
 
 # -------------------- Mini-batching helpers -------------------------
-def subset_batches(args: list, batch_inds: jnp.array) -> list:
+def subset_batches(args: list, batch_inds: jnp.ndarray) -> list:
     return [jax.tree_util.tree_map(lambda x: x[batch_inds], arg) for arg in args]
 
-def fill_batches(args: list, batch_args: list, batch_inds: jnp.array) -> list:
+def fill_batches(args: list, batch_args: list, batch_inds: jnp.ndarray) -> list:
     return [jax.tree_util.tree_map(lambda x, y: x.at[batch_inds].set(y), arg, batch_arg) for (arg, batch_arg) in zip(args, batch_args)]

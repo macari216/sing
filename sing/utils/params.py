@@ -13,9 +13,9 @@ class NaturalParams(TypedDict):
     - L: a shape (T-1, D, D) array, the D x D lower-diagonal blocks of the precision matrix
     - h: a shape (T, D) array, the precision-weighted mean
     """
-    J: jnp.array
-    L: jnp.array
-    h: jnp.array
+    J: jnp.ndarray
+    L: jnp.ndarray
+    h: jnp.ndarray
 
 class MeanParams(TypedDict):
     """
@@ -25,9 +25,9 @@ class MeanParams(TypedDict):
     - ExxT: a shape (T, D, D) array, the second moments E[x_i x_i^T]
     - ExxnT: a shape (T-1, D, D) array, the cross second moments E[x_i x_{i+1}^T]
     """
-    Ex: jnp.array
-    ExxT: jnp.array
-    ExxnT: jnp.array
+    Ex: jnp.ndarray
+    ExxT: jnp.ndarray
+    ExxnT: jnp.ndarray
 
 class MarginalParams(TypedDict):
     """
@@ -37,6 +37,6 @@ class MarginalParams(TypedDict):
     - S: a shape (T, D, D) array, the marginal covariances Var(x_i)
     - SS: a shape (T-1, D, D) array, the covariance between consecutive states x_i and x_{i+1}, Cov(x_i, x_{i+1})
     """
-    m: jnp.array
-    S: jnp.array
-    SS: jnp.array
+    m: jnp.ndarray
+    S: jnp.ndarray
+    SS: jnp.ndarray

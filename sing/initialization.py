@@ -1,19 +1,16 @@
-import jax
-import jax.numpy as jnp
 import jax.random as jr
 from jax import vmap
 
 from functools import partial
-from sing.sde import SparseGP
 
 from sing.utils.params import *
 from sing.utils.general_helpers import discretize_sde_on_grid
 from sing.utils.sing_helpers import InitParams, dynamics_to_natural_params 
-from sing.sde import SparseGP, SDE, GPPost
+from sing.sde import SparseGP, ScalableGP, SDE, GPPost
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
-def initialize_zs(D: int, zs_lim: float, num_per_dim: int) -> jnp.array:
+def initialize_zs(D: int, zs_lim: float, num_per_dim: int) -> jnp.ndarray:
     """
     Initializes inducing points on a (num_per_dim)^D grid between -zs_lim and zs_lim
 
@@ -34,7 +31,7 @@ def initialize_zs(D: int, zs_lim: float, num_per_dim: int) -> jnp.array:
     zs = jnp.stack(jnp.meshgrid(*all_zs_per_dim), axis=-1).reshape(-1, D)
     return zs
 
-def initialize_params_pca(D: int, ys: jnp.array) -> Tuple[Dict[str, jnp.array], jnp.array]:
+def initialize_params_pca(D: int, ys: jnp.ndarray) -> Tuple[Dict[str, jnp.ndarray], jnp.ndarray]:
     """
     Initialize output parameters C, d, R with PCA for a Gaussian observation model, y ~ N(Cx+d, R)
 
@@ -69,7 +66,7 @@ def initialize_params_pca(D: int, ys: jnp.array) -> Tuple[Dict[str, jnp.array], 
 
     return output_params_init, x0_init_params
 
-def linearize_prior(key: jr.PRNGKey, fn: SDE, gp_post: GPPost, drift_params: Dict[str, Any], t_grid: jnp.array, mean_params: MeanParams) -> Tuple[jnp.array, jnp.array]:
+def linearize_prior(key: jr.PRNGKey, fn: SDE, gp_post: GPPost, drift_params: Dict[str, Any], t_grid: jnp.ndarray, mean_params: MeanParams) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """
     Function for linearizing a nonlinear SDE according to statistical linearization
     i.e. computing
@@ -99,7 +96,7 @@ def linearize_prior(key: jr.PRNGKey, fn: SDE, gp_post: GPPost, drift_params: Dic
     bs = vmap(partial(fn.f, drift_params, gp_post=gp_post))(jr.split(b_key, T), t_grid, ms, Ss) - vmap(lambda x1, x2: x1 @ x2)(As, ms)
     return As, bs
 
-def initialize_params(fn: SDE, drift_params: Dict[str, Any], key: jr.PRNGKey, init_params: InitParams, trial_mask: jnp.array, t_grid: jnp.array, sigma: float = 1.) -> Tuple[NaturalParams, MarginalParams, GPPost]:
+def initialize_params(fn: SDE, drift_params: Dict[str, Any], key: jr.PRNGKey, init_params: InitParams, trial_mask: jnp.ndarray, t_grid: jnp.ndarray, sigma: float = 1.) -> Tuple[NaturalParams, MarginalParams, GPPost]:
     """
     Initializes parameters to perform inference
 
@@ -130,6 +127,11 @@ def initialize_params(fn: SDE, drift_params: Dict[str, Any], key: jr.PRNGKey, in
         gp_post = {
         'q_u_mu': jnp.zeros((D, n_inducing)),
         'q_u_sigma': jnp.eye(n_inducing)[None].repeat(D, axis=0)
+        }
+    elif isinstance(fn, ScalableGP):
+        gp_post = {
+        'q_w_mu': jnp.zeros((D, fn.n_features)),
+        'q_w_sigma': jnp.eye(fn.n_features)[None].repeat(D, axis=0)
         }
     else:
         gp_post = None
