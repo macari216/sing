@@ -603,7 +603,6 @@ class ScalableGP(SDE):
         f_var = jnp.sum((Phi @ gp_post['q_w_sigma']) * Phi, -1).T # (N_pts, K)
         return f_var
 
-    # --------- Closed-form expectations wrt q(w) and q(x) ----------
     def f(
             self,
             drift_params: Dict[str, Any],

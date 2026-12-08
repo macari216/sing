@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "sing"
 version = "0.2"
 description = "SING: SDE Inference via Natural Gradients"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 readme = "README.md"
 license = {file="LICENSE"}
 dependencies = [
