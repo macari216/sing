@@ -708,3 +708,239 @@ class ScalableGP(SDE):
 
         gp_post = {'q_w_mu': q_w_mu, 'q_w_sigma': q_w_sigma}
         return gp_post
+
+class ConditionedSparseGP(SparseGP):
+    """
+    A GP-SDE whose GP prior on the drift is conditioned on fixed points s_l and Jacobians J_l of the drift,
+    f(s_l) = 0 and df/dx(s_l) = J_l (see Duncker et al., 2019)
+
+    Inducing points u = f(zs) and the fixed-point constraints c = [f(s); df/dx(s)] form an augmented inducing set
+    with gram matrix K_aug. Conditioning on the constraints gives
+        p(u_k) = N(p_mu[k], Omega),  Omega = Kzz - Kzc Kcc^{-1} Kcz,  p_mu[k] = Kzc Kcc^{-1} c_k
+        f_k(x) | u_k = a_u(x)^T u_k + a_c(x)^T c_k + eps(x),  [a_u(x); a_c(x)] = K_aug^{-1} k_aug(x)
+    where Var[eps(x)] = k(x, x) - k_aug(x)^T K_aug^{-1} k_aug(x).
+
+    drift_params contains the kernel parameters, plus
+    - fixed_points (L, D), jacobians (L, D, D): only if not passed to __init__
+
+    NOTE: constraints are hard (only jitter on K_aug); use jax_enable_x64
+    """
+    def __init__(self, zs: jnp.ndarray, kernel: Kernel, fixed_points: Optional[jnp.ndarray] = None, jacobians: Optional[jnp.ndarray] = None, expectation: Optional[Expectation] = None, jitter: float = 1e-4) -> None:
+        """
+        Params:
+        ------------
+        zs: a shape (n_inducing, D) array, the inducing points
+        kernel: the kernel of the GP prior; must be differentiable in its inputs
+        fixed_points: a shape (L, D) array; if None, read from drift_params (and learned)
+        jacobians: a shape (L, D, D) array, J[l, k, j] = df_k/dx_j at fixed point l; if None, read from drift_params (and learned)
+        expectation: object for computing expectations under q(x), passed to the kernel expectations
+        jitter
+        """
+        super().__init__(zs, kernel, expectation, jitter)
+        self.fixed_points = fixed_points
+        self.jacobians = jacobians
+
+    def _constraints(self, drift_params: Dict[str, Any]) -> Tuple[jnp.ndarray, jnp.ndarray]:
+        """
+        Returns:
+        ------------
+        fixed_points: a shape (L, D) array
+        cs: a shape (D, L + L*D) array, the constraint values per output dim, c_k = [0_L; J[:, k, :].ravel()]
+        """
+        fixed_points = self.fixed_points if self.fixed_points is not None else drift_params['fixed_points']
+        jacobians = self.jacobians if self.jacobians is not None else drift_params['jacobians']
+        L, D = fixed_points.shape
+        cs = jnp.concatenate([jnp.zeros((D, L)), jacobians.transpose(1, 0, 2).reshape(D, L * D)], axis=1)
+        return fixed_points, cs
+
+    # --------- augmented inducing set: zs, f(s), df/dx(s) ----------
+    def _aug_gram(self, drift_params: Dict[str, Any], fixed_points: jnp.ndarray) -> jnp.ndarray:
+        """
+        Gram matrix K_aug of [f(zs); f(s); df/dx(s)], a shape (M + L + L*D, M + L + L*D) array
+        """
+        L, D = fixed_points.shape
+        z_all = jnp.concatenate([self.zs, fixed_points], axis=0) # (M + L, D)
+        dK = jax.grad(self.kernel.K, argnums=1) # d/dx2 k(x1, x2)
+        ddK = jacfwd(jax.grad(self.kernel.K, argnums=0), argnums=1) # d^2/(dx1 dx2) k(x1, x2)
+
+        K_zz = make_gram(self.kernel.K, drift_params, z_all, z_all, jitter=None) # (M + L, M + L)
+        K_zd = vmap(vmap(dK, (None, 0, None)), (0, None, None))(z_all, fixed_points, drift_params).reshape(len(z_all), L * D) # Cov(f(z), df/dx(s))
+        K_dd = vmap(vmap(ddK, (None, 0, None)), (0, None, None))(fixed_points, fixed_points, drift_params).transpose(0, 2, 1, 3).reshape(L * D, L * D)
+
+        K_aug = jnp.block([[K_zz, K_zd], [K_zd.T, K_dd]])
+        return K_aug + self.jitter * jnp.eye(len(K_aug))
+
+    def _aug_kernel_vector(self, drift_params: Dict[str, Any], x: jnp.ndarray, fixed_points: jnp.ndarray) -> jnp.ndarray:
+        """
+        k_aug(x) = Cov(f(x), [f(zs); f(s); df/dx(s)]), a shape (M + L + L*D) array
+        """
+        z_all = jnp.concatenate([self.zs, fixed_points], axis=0)
+        k_z = vmap(partial(self.kernel.K, x, kernel_params=drift_params))(z_all) # (M + L)
+        k_d = vmap(partial(jax.grad(self.kernel.K, argnums=1), x, kernel_params=drift_params))(fixed_points).ravel() # (L*D)
+        return jnp.concatenate([k_z, k_d])
+
+    def _aug_kernel_expectations(self, drift_params: Dict[str, Any], key: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, fixed_points: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """
+        Expectations of the augmented kernel vector under q(x) = N(m, S). Derivative blocks are derivatives of the
+        kernel expectations with respect to the fixed-point locations (differentiation under the integral).
+
+        Returns:
+        ------------
+        E_k: a shape (A) array, E[k_aug(x)]
+        E_kk: a shape (A, A) array, E[k_aug(x) k_aug(x)^T]
+        E_dk: a shape (A, D) array, E[d k_aug(x) / dx]
+        """
+        L, D = fixed_points.shape
+        z_all = jnp.concatenate([self.zs, fixed_points], axis=0)
+        keys = jr.split(key, 3)
+        E_Kxz = lambda z: self.kernel.E_Kxz(self.expectation, keys[0], z, m, S, drift_params)
+        E_KzxKxz = lambda z1, z2: self.kernel.E_KzxKxz(self.expectation, keys[1], z1, z2, m, S, drift_params)
+        E_dKzxdx = lambda z: self.kernel.E_dKzxdx(self.expectation, keys[2], z, m, S, drift_params)
+
+        E_k = jnp.concatenate([vmap(E_Kxz)(z_all), vmap(jax.grad(E_Kxz))(fixed_points).ravel()])
+
+        E_kk_zz = vmap(vmap(E_KzxKxz, (None, 0)), (0, None))(z_all, z_all) # (M + L, M + L)
+        E_kk_zd = vmap(vmap(jax.grad(E_KzxKxz, argnums=1), (None, 0)), (0, None))(z_all, fixed_points).reshape(len(z_all), L * D)
+        E_kk_dd = vmap(vmap(jacfwd(jax.grad(E_KzxKxz, argnums=0), argnums=1), (None, 0)), (0, None))(fixed_points, fixed_points).transpose(0, 2, 1, 3).reshape(L * D, L * D)
+        E_kk = jnp.block([[E_kk_zz, E_kk_zd], [E_kk_zd.T, E_kk_dd]])
+
+        E_dk_d = vmap(jacfwd(E_dKzxdx))(fixed_points).transpose(0, 2, 1).reshape(L * D, D) # rows (l, j): E[d^2 k(x, s_l) / dx ds_j]
+        E_dk = jnp.concatenate([vmap(E_dKzxdx)(z_all), E_dk_d], axis=0)
+        return E_k, E_kk, E_dk
+
+    def _feature_expectations(self, drift_params: Dict[str, Any], key: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, fixed_points: jnp.ndarray, L_aug: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, float]:
+        """
+        Expectations of a(x) = K_aug^{-1} k_aug(x) under q(x) = N(m, S)
+
+        Returns:
+        ------------
+        E_a: a shape (A) array, E[a(x)]
+        E_aa: a shape (A, A) array, E[a(x) a(x)^T]
+        E_da: a shape (A, D) array, E[da(x)/dx]
+        E_eps: scalar, E[Var[eps(x)]] = E[k(x, x)] - tr(K_aug^{-1} E[k_aug k_aug^T])
+        """
+        E_k, E_kk, E_dk = self._aug_kernel_expectations(drift_params, key, m, S, fixed_points)
+        E_a = cho_solve((L_aug, True), E_k)
+        Kinv_E_kk = cho_solve((L_aug, True), E_kk)
+        E_aa = cho_solve((L_aug, True), Kinv_E_kk.T)
+        E_da = cho_solve((L_aug, True), E_dk)
+        E_eps = self.kernel.E_Kxx(self.expectation, key, m, S, drift_params) - jnp.trace(Kinv_E_kk)
+        return E_a, E_aa, E_da, E_eps
+
+    def _conditional_prior(self, K_aug: jnp.ndarray, cs: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray]:
+        """
+        Prior on the inducing points conditioned on the fixed points
+
+        Returns:
+        ------------
+        p_mu: a shape (D, M) array, Kzc Kcc^{-1} c_k for each output dim k
+        Omega: a shape (M, M) array, Kzz - Kzc Kcc^{-1} Kcz
+        """
+        M = self.zs.shape[0]
+        K_zc, K_cc = K_aug[:M, M:], K_aug[M:, M:]
+        L_cc = jnp.linalg.cholesky(K_cc)
+        p_mu = (K_zc @ cho_solve((L_cc, True), cs.T)).T
+        Omega = K_aug[:M, :M] - K_zc @ cho_solve((L_cc, True), K_zc.T) + self.jitter * jnp.eye(M)
+        return p_mu, Omega
+
+    def prior_term(self, drift_params: Dict[str, Any], gp_post: GPPost) -> float:
+        """
+        Computes sum of -KL[q(u_k)||p(u_k)] across D dimensions k = 1, ..., D, with p(u_k) conditioned on the fixed points
+        """
+        fixed_points, cs = self._constraints(drift_params)
+        p_mu, Omega = self._conditional_prior(self._aug_gram(drift_params, fixed_points), cs)
+        q_dist = tfd.MultivariateNormalFullCovariance(gp_post['q_u_mu'], gp_post['q_u_sigma'])
+        p_dist = tfd.MultivariateNormalFullCovariance(p_mu, Omega)
+        kl = tfd.kl_divergence(q_dist, p_dist).sum()
+        return -kl
+
+    def get_posterior_f_mean(self, gp_post: GPPost, drift_params: Dict[str, Any], xs: jnp.ndarray) -> jnp.ndarray:
+        """
+        Computes posterior mean of f on a grid of points xs, a shape (N_pts, D) array
+        """
+        fixed_points, cs = self._constraints(drift_params)
+        L_aug = jnp.linalg.cholesky(self._aug_gram(drift_params, fixed_points))
+        K_xa = vmap(partial(self._aug_kernel_vector, drift_params, fixed_points=fixed_points))(xs) # (N_pts, A)
+        u_aug = jnp.concatenate([gp_post['q_u_mu'], cs], axis=1) # (D, A)
+        f_mean = K_xa @ cho_solve((L_aug, True), u_aug.T)
+        return f_mean
+
+    def get_posterior_f_var(self, gp_post: GPPost, drift_params: Dict[str, Any], xs: jnp.ndarray) -> jnp.ndarray:
+        """
+        Computes posterior variance of f on a grid of points xs, a shape (N_pts, D) array
+        """
+        M = self.zs.shape[0]
+        fixed_points, _ = self._constraints(drift_params)
+        L_aug = jnp.linalg.cholesky(self._aug_gram(drift_params, fixed_points))
+        K_xa = vmap(partial(self._aug_kernel_vector, drift_params, fixed_points=fixed_points))(xs) # (N_pts, A)
+        a = cho_solve((L_aug, True), K_xa.T) # (A, N_pts)
+        K_xx = vmap(lambda x: self.kernel.K(x, x, drift_params))(xs) # (N_pts)
+        f_var = (K_xx - jnp.sum(K_xa.T * a, 0))[:, None] + jnp.einsum('mn,kmp,pn->nk', a[:M], gp_post['q_u_sigma'], a[:M])
+        return f_var
+
+    # --------- Closed-form expectations wrt q(u) and q(x) ----------
+    def f(self, drift_params: Dict[str, Any], key: jnp.ndarray, t: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, gp_post: GPPost) -> jnp.ndarray:
+        M = self.zs.shape[0]
+        fixed_points, cs = self._constraints(drift_params)
+        L_aug = jnp.linalg.cholesky(self._aug_gram(drift_params, fixed_points))
+        E_a, _, _, _ = self._feature_expectations(drift_params, key, m, S, fixed_points, L_aug)
+        return gp_post['q_u_mu'] @ E_a[:M] + cs @ E_a[M:] # (D)
+
+    def ff(self, drift_params: Dict[str, Any], key: jnp.ndarray, t: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, gp_post: GPPost) -> jnp.ndarray:
+        M, D = self.zs.shape
+        fixed_points, cs = self._constraints(drift_params)
+        L_aug = jnp.linalg.cholesky(self._aug_gram(drift_params, fixed_points))
+        _, E_aa, _, E_eps = self._feature_expectations(drift_params, key, m, S, fixed_points, L_aug)
+
+        # sum_k E[f_k^2] = sum_k E[(a_u^T u_k + a_c^T c_k)^2] + D E[Var[eps]]
+        W = gp_post['q_u_sigma'].sum(0) + gp_post['q_u_mu'].T @ gp_post['q_u_mu'] # (M, M)
+        term1 = jnp.sum(W * E_aa[:M, :M])
+        term2 = 2 * jnp.sum(gp_post['q_u_mu'] * (cs @ E_aa[M:, :M]))
+        term3 = jnp.sum(cs * (cs @ E_aa[M:, M:]))
+        return term1 + term2 + term3 + D * E_eps
+
+    def dfdx(self, drift_params: Dict[str, Any], key: jnp.ndarray, t: jnp.ndarray, m: jnp.ndarray, S: jnp.ndarray, gp_post: GPPost) -> jnp.ndarray:
+        M = self.zs.shape[0]
+        fixed_points, cs = self._constraints(drift_params)
+        L_aug = jnp.linalg.cholesky(self._aug_gram(drift_params, fixed_points))
+        _, _, E_da, _ = self._feature_expectations(drift_params, key, m, S, fixed_points, L_aug)
+        return gp_post['q_u_mu'] @ E_da[:M] + cs @ E_da[M:] # (D, D)
+
+    def update_dynamics_params(self, key: jnp.ndarray, t_grid: jnp.ndarray, marginal_params: MarginalParams, trial_mask: jnp.ndarray, drift_params: Dict[str, Any], inputs: jnp.ndarray, input_effect: jnp.ndarray, sigma: float = 1.) -> GPPost:
+        del_t = t_grid[1:] - t_grid[:-1] # (T-1)
+        ms, Ss, SSs = marginal_params['m'], marginal_params['S'], marginal_params['SS']
+        batch_size, T, D = ms.shape
+        M = self.zs.shape[0]
+        trans_mask = trial_mask[..., :-1] & trial_mask[..., 1:] # (batch_size, T-1)
+
+        fixed_points, cs = self._constraints(drift_params)
+        K_aug = self._aug_gram(drift_params, fixed_points)
+        L_aug = jnp.linalg.cholesky(K_aug)
+        feature_expectations = partial(self._feature_expectations, drift_params, key, fixed_points=fixed_points, L_aug=L_aug)
+
+        def _suff_stats(ms, Ss, SSs, inputs, mask):
+            w = mask.astype(ms.dtype) # (T-1)
+            E_a, E_aa, E_da, _ = vmap(feature_expectations)(m=ms[:-1], S=Ss[:-1]) # (T-1, A), (T-1, A, A), (T-1, A, D)
+            int_E_aa_uu = jnp.einsum('t,tmn->mn', w * del_t, E_aa[:, :M, :M]) # (M, M)
+
+            # G[k] = sum_t E[a_u(x_t) (dx_{t,k} - del_t (B v_t)_k)] - sum_t del_t E[a_u(x_t) a_c(x_t)^T] c_k
+            input_correction = inputs[:-1] @ input_effect.T # (T-1, D)
+            dm = ms[1:] - ms[:-1] - del_t[:, None] * input_correction # (T-1, D)
+            cov_x_dx = jnp.swapaxes(SSs, -1, -2) - Ss[:-1] # (T-1, D, D), Cov(x_t, x_{t+1} - x_t)
+            G = (jnp.einsum('t,tm,tk->km', w, E_a[:, :M], dm)
+                 + jnp.einsum('t,tmj,tjk->km', w, E_da[:, :M], cov_x_dx)
+                 - jnp.einsum('t,tmc,kc->km', w * del_t, E_aa[:, :M, M:], cs)) # (D, M)
+            return int_E_aa_uu, G
+
+        int_E_aa_uu, G = vmap(_suff_stats)(ms, Ss, SSs, inputs, trans_mask) # vmap over batches
+        int_E_aa_uu, G = int_E_aa_uu.sum(0), G.sum(0) # (M, M), (D, M)
+
+        # q(u_k) = N(mu_k, Sigma), Sigma^{-1} = Omega^{-1} + int_E_aa_uu / sigma^2, mu_k = Sigma (G_k / sigma^2 + Omega^{-1} p_mu_k)
+        p_mu, Omega = self._conditional_prior(K_aug, cs) # (D, M), (M, M)
+        B = Omega + (1/(sigma**2)) * Omega @ int_E_aa_uu @ Omega
+        q_u_sigma = Omega @ jnp.linalg.solve(B, Omega)
+        q_u_sigma = q_u_sigma[None].repeat(D, 0) # (D, n_inducing, n_inducing)
+        q_u_mu = (Omega @ jnp.linalg.solve(B, (1/(sigma**2)) * Omega @ G.T + p_mu.T)).T # (D, n_inducing)
+
+        gp_post = {'q_u_mu': q_u_mu, 'q_u_sigma': q_u_sigma}
+        return gp_post

@@ -6,7 +6,7 @@ from functools import partial
 from sing.utils.params import *
 from sing.utils.general_helpers import discretize_sde_on_grid
 from sing.utils.sing_helpers import InitParams, dynamics_to_natural_params 
-from sing.sde import SparseGP, ScalableGP, SDE, GPPost
+from sing.sde import SparseGP, ConditionedSparseGP, ScalableGP, SDE, GPPost
 
 from typing import Any, Dict, Tuple
 
@@ -122,7 +122,7 @@ def initialize_params(fn: SDE, drift_params: Dict[str, Any], key: jr.PRNGKey, in
     del_t = t_grid[1] - t_grid[0]
 
     # Initialize dynamics variational parameters
-    if isinstance(fn, SparseGP):
+    if isinstance(fn, (SparseGP, ConditionedSparseGP)):
         n_inducing = fn.zs.shape[0]
         gp_post = {
         'q_u_mu': jnp.zeros((D, n_inducing)),
