@@ -471,7 +471,8 @@ class ScalableGP(SDE):
             jacobians: Optional[jnp.ndarray] = None,
             lambda_fp: Optional[float] = 1e-8,
             jitter: float = 1e-8,
-            seed: int = 0
+            seed: int = 0,
+            chunk_size: int = 128,
     ) -> None:
         """
         Params:
@@ -484,6 +485,7 @@ class ScalableGP(SDE):
         lambda_fp: noise variance of the constraints f(s) = 0; if None, read from drift_params['log_lambda_fp'] (and learned)
         jitter: noise variance of the Jacobian constraints
         seed: seed for the Sobol sequence
+        chunk_size: number of time points processed in parallel in the M-step (slower but more memory efficient)
         """
         super().__init__(None, latent_dim)
         self.n_features = n_features
@@ -493,7 +495,8 @@ class ScalableGP(SDE):
         self.jacobians = jacobians
         self.lambda_fp = lambda_fp
         self.jitter = jitter
-        self.omegas, self.biases = make_qmc_samples(n_features, latent_dim, seed) # (M, D), (M)
+        self.omegas, self.biases = make_qmc_samples(n_features, latent_dim, seed) # (M,K), (M)
+        self.chunk_size = chunk_size
 
     def _scaled_omegas(self, drift_params: Dict[str, Any]) -> jnp.ndarray:
         """
@@ -675,28 +678,51 @@ class ScalableGP(SDE):
         M = self.n_features
         trans_mask = trial_mask[..., :-1] & trial_mask[..., 1:] # (batch_size, T-1)
 
-        omegas = self._scaled_omegas(drift_params) # (F, M, D)
+        omegas = self._scaled_omegas(drift_params) # (F, M, K)
+        F = omegas.shape[0]
         output_scale = jnp.exp(drift_params['log_output_scale'])
         first_moments = partial(rff_first_moments, biases=self.biases, output_scale=output_scale)
         second_moment = partial(rff_second_moment, biases=self.biases, output_scale=output_scale)
 
-        def _suff_stats(ms, Ss, SSs, inputs, mask):
-            w = mask.astype(ms.dtype) # (T-1)
-            E_phi, E_dphi = vmap(lambda m, S: vmap(partial(first_moments, m, S))(omegas))(ms[:-1], Ss[:-1]) # (T-1, F, M), (T-1, F, M, D)
-            E_phiphiT = vmap(lambda m, S: vmap(partial(second_moment, m, S))(omegas))(ms[:-1], Ss[:-1]) # (T-1, F, M, M)
-            int_E_phiphiT = jnp.einsum('t,tfmn->fmn', w * del_t, E_phiphiT) # (F, M, M)
 
-            # G[k] = sum_t E[phi(x_t) (dx_{t,k} - del_t (B v_t)_k)]
-            input_correction = inputs[:-1] @ input_effect.T # (T-1, K)
-            dm = ms[1:] - ms[:-1] - del_t[:, None] * input_correction # (T-1, K)
-            cov_x_dx = jnp.swapaxes(SSs, -1, -2) - Ss[:-1] # (T-1, K, K), Cov(x_t, x_{t+1} - x_t)
-            E_phi = jnp.broadcast_to(E_phi, (T-1, K, M))
-            E_dphi = jnp.broadcast_to(E_dphi, (T-1, K, M, K))
-            G = jnp.einsum('t,tkm,tk->km', w, E_phi, dm) + jnp.einsum('t,tkmj,tjk->km', w, E_dphi, cov_x_dx) # (K, M)
-            return int_E_phiphiT, G
+        input_correction = inputs[:, :-1] @ input_effect.T # (batch_size, T-1, K)
+        # drift target
+        dm = ms[:, 1:] - ms[:, :-1] - del_t[:, None] * input_correction # (batch_size, T-1, K)
+        cov_x_dx = jnp.swapaxes(SSs, -1, -2) - Ss[:, :-1] # (batch_size, T-1, K, K), Cov(x_t, x_{t+1} - x_t)
+        w = trans_mask.astype(ms.dtype) # (batch_size, T-1)
 
-        int_E_phiphiT, G = vmap(_suff_stats)(ms, Ss, SSs, inputs, trans_mask) # vmap over batches
-        int_E_phiphiT, G = int_E_phiphiT.sum(0), G.sum(0) # (F, M, M), (K, M)
+        # the update processed as a scan over chunks of time, each vmapped
+        # this requires merging trial and time into a single axis and padding to a
+        # multiple of the last chunk (the padding gets 0 weight)
+        n = batch_size * (T - 1)
+        c = min(self.chunk_size, n)
+        n_pad = (-n) % c
+        def _chunks(x, mode):
+            x = x.reshape(n, *x.shape[2:])
+            x = jnp.pad(x, [(0, n_pad)] + [(0, 0)] * (x.ndim - 1), mode=mode)
+            return x.reshape(-1, c, *x.shape[1:]) # (n_chunks, c, ...)
+        xs = (_chunks(ms[:, :-1], 'edge'), _chunks(Ss[:, :-1], 'edge'), _chunks(dm, 'edge'), _chunks(cov_x_dx, 'edge'),
+              _chunks(w, 'constant'), _chunks(w * del_t, 'constant'))
+
+        @jax.checkpoint # recompute each chunk in the backward pass instead of storing - saves memory
+        def _chunk_step(carry, chunk):
+            int_E_phiphiT, G = carry
+            m, S, dm, cov_x_dx, w, w_dt = chunk # (c, ...)
+            E_phi, E_dphi = vmap(lambda m, S: vmap(partial(first_moments, m, S))(omegas))(m, S) # (c, F, M), (c, F, M, K)
+            E_phiphiT = vmap(lambda m, S: vmap(partial(second_moment, m, S))(omegas))(m, S) # (c, F, M, M)
+            E_phi = jnp.broadcast_to(E_phi, (c, K, M))
+            E_dphi = jnp.broadcast_to(E_dphi, (c, K, M, K))
+
+            # G[k] += sum_t E[phi(x_t) (dx_{t,k} - del_t (B v_t)_k)]
+            int_E_phiphiT = int_E_phiphiT + jnp.einsum('t,tfmn->fmn', w_dt, E_phiphiT)
+            G = G + jnp.einsum('t,tkm,tk->km', w, E_phi, dm) + jnp.einsum('t,tkmj,tjk->km', w, E_dphi, cov_x_dx)
+            return (int_E_phiphiT, G), None
+
+        (int_E_phiphiT, G), _ = jax.lax.scan(
+            _chunk_step,
+            (jnp.zeros((F, M, M), ms.dtype), jnp.zeros((K, M), ms.dtype)),
+            xs
+        )
 
         mu_w, P0 = self._prior(drift_params) # (K, M), (F, M, M)
         P = P0 + (1 / sigma**2) * int_E_phiphiT # (F, M, M)
