@@ -41,8 +41,8 @@ def marginal_params():
 
 def make_fn(per_output=False, condition=True, learn=True, fixed_points=None, jacobians=None):
     if learn:
-        return ScalableGP(D, M, per_output_lengthscales=per_output, condition_on_fixed_points=condition, lambda_fp=None)
-    return ScalableGP(D, M, per_output_lengthscales=per_output, condition_on_fixed_points=condition,
+        return ScalableGP(D, M // 2, per_output_lengthscales=per_output, condition_on_fixed_points=condition, lambda_fp=None)
+    return ScalableGP(D, M // 2, per_output_lengthscales=per_output, condition_on_fixed_points=condition,
                       fixed_points=fixed_points, jacobians=jacobians)
 
 def fit_post(fn, drift_params, marginal_params, input_effect=None):
@@ -55,15 +55,32 @@ def fit_post(fn, drift_params, marginal_params, input_effect=None):
     return fn.update_dynamics_params(jr.PRNGKey(0), t_grid, marginal_params, trial_mask, drift_params, inputs, input_effect)
 
 # --------------------- Helpers ---------------------
-def test_qmc_samples():
-    omegas, biases = make_qmc_samples(M, D, seed=0)
+def qmc_samples(feature_type='paired', seed=0):
+    """M features of either type: M frequencies for 'cos', M/2 frequencies for 'paired'"""
+    n_freq = M if feature_type == 'cos' else M // 2
+    return make_qmc_samples(n_freq, D, seed=seed, feature_type=feature_type)
+
+@pytest.mark.parametrize("feature_type", ['cos', 'paired'])
+def test_qmc_samples(feature_type):
+    omegas, biases = qmc_samples(feature_type)
     assert omegas.shape == (M, D) and biases.shape == (M,)
-    assert jnp.all((biases >= 0) & (biases < 2 * jnp.pi))
-    omegas2, _ = make_qmc_samples(M, D, seed=0)
+    if feature_type == 'cos':
+        assert jnp.all((biases >= 0) & (biases < 2 * jnp.pi))
+    else:
+        assert jnp.allclose(omegas[:M // 2], omegas[M // 2:])
+        assert jnp.allclose(biases, jnp.concatenate([jnp.zeros(M // 2), -0.5 * jnp.pi * jnp.ones(M // 2)]))
+    omegas2, _ = qmc_samples(feature_type)
     assert jnp.allclose(omegas, omegas2)
 
-def test_moments_match_monte_carlo():
-    omegas, biases = make_qmc_samples(M, D)
+def test_paired_features_exact_at_zero_lag():
+    omegas, biases = qmc_samples('paired')
+    xs = jr.normal(jr.PRNGKey(3), (10, D))
+    phi = rff_features(xs, omegas, biases, 2.)
+    assert jnp.allclose(jnp.sum(phi**2, -1), 4.) # phi(x)^T phi(x) = output_scale^2
+
+@pytest.mark.parametrize("feature_type", ['cos', 'paired'])
+def test_moments_match_monte_carlo(feature_type):
+    omegas, biases = qmc_samples(feature_type)
     m, S = jnp.array([0.3, -0.2]), jnp.array([[0.2, 0.05], [0.05, 0.1]])
     xs = jr.multivariate_normal(jr.PRNGKey(1), m, S, (200_000,))
     phi = rff_features(xs, omegas, biases, 2.)
@@ -76,15 +93,16 @@ def test_moments_match_monte_carlo():
     assert jnp.allclose(E_dphi, dphi.mean(0), atol=2e-2)
     assert jnp.allclose(E_phiphiT, phi.T @ phi / len(xs), atol=2e-2)
 
-def test_moments_at_zero_covariance():
-    omegas, biases = make_qmc_samples(M, D)
+@pytest.mark.parametrize("feature_type", ['cos', 'paired'])
+def test_moments_at_zero_covariance(feature_type):
+    omegas, biases = qmc_samples(feature_type)
     m = jnp.array([0.3, -0.2])
     phi = rff_features(m, omegas, biases, 2.)
     assert jnp.allclose(rff_first_moments(m, jnp.zeros((D, D)), omegas, biases, 2.)[0], phi)
     assert jnp.allclose(rff_second_moment(m, jnp.zeros((D, D)), omegas, biases, 2.), jnp.outer(phi, phi))
 
 def test_conditioned_prior(fixed_points, jacobians):
-    omegas, biases = make_qmc_samples(M, D)
+    omegas, biases = qmc_samples()
     A, v = build_A_v(fixed_points, jacobians, omegas, biases, 2.)
     assert A.shape == (L * (1 + D), M) and v.shape == (D, L * (1 + D))
 
@@ -114,7 +132,7 @@ def test_prior_shapes(drift_params, per_output, condition):
 
 def test_fixed_vs_learned_fixed_points(drift_params, fixed_points, jacobians):
     fn_learned = make_fn()
-    fn_fixed = ScalableGP(D, M, fixed_points=fixed_points, jacobians=jacobians, lambda_fp=1e-4)
+    fn_fixed = ScalableGP(D, M // 2, fixed_points=fixed_points, jacobians=jacobians, lambda_fp=1e-4)
     params_fixed = {'length_scales': drift_params['length_scales'], 'log_output_scale': drift_params['log_output_scale']}
     mu1, P1 = fn_learned._prior(drift_params)
     mu2, P2 = fn_fixed._prior(params_fixed)

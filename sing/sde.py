@@ -446,6 +446,8 @@ class ScalableGP(SDE):
     """
     A GP-SDE whose drift has an RBF kernel GP prior, approximated with QMC-sampled random Fourier features (RFF)
         f_k(x) = phi(x)^T w_k,  phi(x) = output_scale * sqrt(2/M) * cos(omegas @ x + biases)
+    With paired features (default), each frequency appears twice, with phases 0 and -pi/2, so phi(x) stacks
+    cos(omega @ x) and sin(omega @ x); this removes the phase noise of random-phase features.
 
     Expectations under q(x) are computed in closed form, and the cost scales linearly with the latent dimension
     (as opposed to exponentially with the inducing points of SparseGP).
@@ -472,30 +474,34 @@ class ScalableGP(SDE):
             lambda_fp: Optional[float] = 1e-8,
             jitter: float = 1e-8,
             seed: int = 0,
+            feature_type: str = 'paired',
             chunk_size: int = 128,
     ) -> None:
         """
         Params:
         ------------
         latent_dim: the dimension K of the latent space
-        n_features: the number of random features M
+        n_features: the number of random frequencies; the model has M = n_features features for feature_type 'cos'
+            and M = 2 * n_features for 'paired'
         per_output_lengthscales: if True, each output dim f_k has its own length scales (and its own features)
         condition_on_fixed_points: if True, condition the prior on the weights on the fixed points
         fixed_points, jacobians: if None, they are read from drift_params (and learned)
         lambda_fp: noise variance of the constraints f(s) = 0; if None, read from drift_params['log_lambda_fp'] (and learned)
         jitter: noise variance of the Jacobian constraints
         seed: seed for the Sobol sequence
+        feature_type: 'paired' (cos and sin of each frequency) or 'cos' (cos with a random phase)
         chunk_size: number of time points processed in parallel in the M-step (slower but more memory efficient)
         """
         super().__init__(None, latent_dim)
-        self.n_features = n_features
         self.per_output_lengthscales = per_output_lengthscales
         self.condition_on_fixed_points = condition_on_fixed_points
         self.fixed_points = fixed_points
         self.jacobians = jacobians
         self.lambda_fp = lambda_fp
         self.jitter = jitter
-        self.omegas, self.biases = make_qmc_samples(n_features, latent_dim, seed) # (M,K), (M)
+        self.feature_type = feature_type
+        self.omegas, self.biases = make_qmc_samples(n_features, latent_dim, seed, feature_type) # (M, K), (M)
+        self.n_features = len(self.biases) # M, the total number of features
         self.chunk_size = chunk_size
 
     def _scaled_omegas(self, drift_params: Dict[str, Any]) -> jnp.ndarray:
@@ -701,13 +707,14 @@ class ScalableGP(SDE):
             x = x.reshape(n, *x.shape[2:])
             x = jnp.pad(x, [(0, n_pad)] + [(0, 0)] * (x.ndim - 1), mode=mode)
             return x.reshape(-1, c, *x.shape[1:]) # (n_chunks, c, ...)
+        # edge = pad with the last entry, constant = ad with 0
         xs = (_chunks(ms[:, :-1], 'edge'), _chunks(Ss[:, :-1], 'edge'), _chunks(dm, 'edge'), _chunks(cov_x_dx, 'edge'),
               _chunks(w, 'constant'), _chunks(w * del_t, 'constant'))
 
         @jax.checkpoint # recompute each chunk in the backward pass instead of storing - saves memory
         def _chunk_step(carry, chunk):
             int_E_phiphiT, G = carry
-            m, S, dm, cov_x_dx, w, w_dt = chunk # (c, ...)
+            m, S, dm, cov_x_dx, w, w_dt = chunk
             E_phi, E_dphi = vmap(lambda m, S: vmap(partial(first_moments, m, S))(omegas))(m, S) # (c, F, M), (c, F, M, K)
             E_phiphiT = vmap(lambda m, S: vmap(partial(second_moment, m, S))(omegas))(m, S) # (c, F, M, M)
             E_phi = jnp.broadcast_to(E_phi, (c, K, M))

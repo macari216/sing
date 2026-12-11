@@ -264,22 +264,35 @@ class MLP(nn.Module):
 def make_qmc_samples(
         n_features: int,
         K: int,
-        seed: int = 0
+        seed: int = 0,
+        feature_type: str = 'paired'
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """
-    Draws RFF frequencies and phases from one scrambled Sobol sequence of dimension D + 1
+    Draws RFF frequencies and phases from a scrambled Sobol sequence
+
+    - 'cos': n_features frequencies with phases in [0, 2pi), from a Sobol sequence of dimension K + 1
+    - 'paired': n_features frequencies from a Sobol sequence of dimension K, each used twice, with phase 0 (cos)
+      and -pi/2 (sin), giving 2 * n_features features
 
     Returns:
     ------------
-    omegas: a shape (M, D) array, standard normal frequencies (before scaling by the lengthscales)
-    biases: a shape (M) array, phases in [0, 2pi)
+    omegas: a shape (M, K) array, standard normal frequencies (before scaling by the lengthscales)
+    biases: a shape (M) array, the phases
+    with M = n_features for 'cos' and M = 2 * n_features for 'paired'
     """
+    if feature_type not in ('cos', 'paired'):
+        raise ValueError(f"feature_type must be 'cos' or 'paired', got {feature_type}")
+    d = K + 1 if feature_type == 'cos' else K
     M_pow2 = 2 ** int(np.ceil(np.log2(max(n_features, 2)))) # nearest power 0f 2
-    sampler = qmc.Sobol(d=K + 1, scramble=True, rng=seed)
-    u = sampler.random(M_pow2)[:n_features] # (M, D+1)
+    sampler = qmc.Sobol(d=d, scramble=True, rng=seed)
+    u = sampler.random(M_pow2)[:n_features] # (n_features, d)
     u = np.clip(u, 0.5 / M_pow2, 1. - 0.5 / M_pow2)  # clip for stability
     omegas = norm.ppf(u[:, :K])
-    biases = 2 * np.pi * u[:, K]
+    if feature_type == 'cos':
+        biases = 2 * np.pi * u[:, K]
+    else:
+        omegas = np.concatenate([omegas, omegas], axis=0) # (2 * n_features, K)
+        biases = np.concatenate([np.zeros(n_features), -0.5 * np.pi * np.ones(n_features)]) # cos(z - pi/2) = sin(z)
     return jnp.array(omegas), jnp.array(biases)
 
 def rff_features(
