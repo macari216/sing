@@ -13,8 +13,9 @@ from jax import random as jr
 import pytest
 from functools import partial
 
-from sing.utils.general_helpers import (make_qmc_samples, rff_features, rff_first_moments, rff_second_moment,
-                          build_A_v, build_lambda, conditioned_prior)
+from sing.utils.general_helpers import (rff_features, rff_first_moments, rff_second_moment,
+                                        build_A_v, build_lambda, conditioned_prior)
+from sing.initialization import initialize_rff_features
 from sing.sde import ScalableGP
 
 D, M, L = 2, 16, 2
@@ -58,7 +59,7 @@ def fit_post(fn, drift_params, marginal_params, input_effect=None):
 def qmc_samples(feature_type='paired', seed=0):
     """M features of either type: M frequencies for 'cos', M/2 frequencies for 'paired'"""
     n_freq = M if feature_type == 'cos' else M // 2
-    return make_qmc_samples(n_freq, D, seed=seed, feature_type=feature_type)
+    return initialize_rff_features(n_freq, D, seed=seed, feature_type=feature_type)
 
 @pytest.mark.parametrize("feature_type", ['cos', 'paired'])
 def test_qmc_samples(feature_type):

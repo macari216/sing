@@ -13,7 +13,6 @@ from sing.expectation import Expectation, MonteCarlo
 from sing.kernels import Kernel
 from sing.utils.general_helpers import (
     make_gram,
-    make_qmc_samples,
     rff_features,
     rff_first_moments,
     rff_second_moment,
@@ -21,6 +20,7 @@ from sing.utils.general_helpers import (
     build_lambda,
     conditioned_prior
 )
+from sing.initialization import initialize_rff_features
 from sing.utils.params import MarginalParams
 
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple, TypedDict, Union
@@ -500,7 +500,7 @@ class ScalableGP(SDE):
         self.lambda_fp = lambda_fp
         self.jitter = jitter
         self.feature_type = feature_type
-        self.omegas, self.biases = make_qmc_samples(n_features, latent_dim, seed, feature_type) # (M, K), (M)
+        self.omegas, self.biases = initialize_rff_features(n_features, latent_dim, seed, feature_type) # (M, K), (M)
         self.n_features = len(self.biases) # M, the total number of features
         self.chunk_size = chunk_size
 
